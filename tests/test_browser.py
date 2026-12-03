@@ -433,3 +433,71 @@ def test_changes_in_a_real_browser(tmp_path, make_doc):
     assert "ten past ten" in (registry.read_baseline(doc_id) or "")   # Mark as read took C
     third = [a for a in registry.list_annotations(doc_id) if a["note"] == "Third note, while folded."]
     assert [a["selector"] for a in third] == ["body > p:nth-of-type(7)"]
+
+
+MESSAGE_SCRIPT = Path(__file__).resolve().parent / "browser" / "message_check.mjs"
+# A neutral tool page: a task board that hands its state to the session.
+MESSAGE_DOC = """<h1>Task board</h1>
+<ul><li><label><input type="checkbox" id="task-3"> task-3</label></li>
+<li><label><input type="checkbox" id="task-5"> task-5</label></li></ul>
+<button id="hand-over" disabled>Hand over</button>
+<p id="outcome"></p>
+<script>
+  window.__readyEvents = 0;
+  document.addEventListener('docpin:ready', () => {
+    window.__readyEvents += 1;
+    window.__docpinAtReady = typeof window.docpin;
+    document.getElementById('hand-over').disabled = false;
+  });
+  document.getElementById('hand-over').addEventListener('click', async () => {
+    const done = [...document.querySelectorAll('input:checked')].map((box) => box.id);
+    const out = document.getElementById('outcome');
+    try {
+      const answer = await window.docpin.send('done ' + done.join(' ') +
+        '\\n  "quoted" <b>\\u00e9</b> $HOME');
+      out.textContent = 'OK ' + answer.message;
+    } catch (err) {
+      out.textContent = 'ERR ' + err.message;
+    }
+  });
+</script>"""
+
+
+@pytest.mark.browser
+def test_a_page_hands_a_text_to_its_session_in_a_real_browser(tmp_path, make_doc):
+    """`window.docpin.send` on a click: the waiting session gets the exact text,
+    the promise resolves with where it went, a refusal rejects with its reason."""
+    from annotate import terminal
+    pw_dir = os.environ.get("ANNOTATE_PLAYWRIGHT_DIR", "")
+    node = shutil.which("node")
+    assert pw_dir and node, "see test_overlay_in_a_real_browser"
+    path = make_doc(MESSAGE_DOC, name="board.html", title="Task board")
+    doc_id = registry.register(path, session="sess-browser")["id"]
+    cfg = config.load_config()
+    opener = RecordingOpener(fail=terminal.TerminalError("no terminal in this test"))
+    srv = server.make_server(cfg, port=0, send=sender.Sender(cfg, opener=opener))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    box: dict[str, object] = {}
+    listener = threading.Thread(target=lambda: box.update(
+        waiter=srv.sender.board.wait(doc_id, "sess-open", "/", lambda: True, 110)),
+        daemon=True)
+    listener.start()
+    out = Path(os.environ.get("ANNOTATE_BROWSER_OUT", tmp_path))
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        done = subprocess.run([node, str(MESSAGE_SCRIPT), pw_dir, f"http://localhost:{srv.port}",
+                               doc_id, str(out), path.name],
+                              capture_output=True, text=True, timeout=120)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    print(done.stdout)
+    assert done.returncode == 0, done.stdout + done.stderr
+    listener.join(5)
+    text = box["waiter"].prompt  # type: ignore[union-attr]
+    exact = 'done task-3\n  "quoted" <b>é</b> $HOME'
+    assert f"\n----- BEGIN PAGE MESSAGE -----\n{exact}\n----- END PAGE MESSAGE -----\n" in text
+    assert "Task board" in text and str(path) in text
+    [failed] = opener.calls                              # the second send, refused
+    assert "done task-3 task-5" in failed["prompt"]
+    assert registry.list_annotations(doc_id) == [] and registry.get(doc_id)["status"] == "new"

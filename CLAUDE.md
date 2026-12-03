@@ -38,6 +38,27 @@ une session attend ? ── oui ─► `annotate wait` rend les notes et sort : 
                   `claude --resume <session>` interactif (session neuve si elle a disparu)
 ```
 
+**Une page peut aussi remettre un texte à sa session** (0.10.0) : certaines pages servies ne sont pas
+de la prose à annoter mais des outils (des cases cochées), dont l'état n'avait que le presse-papier
+pour sortir.
+
+```
+script de la page ── window.docpin.send(text)      l'overlay pose window.docpin, puis
+        │                                          « docpin:ready » sur document, une fois
+        │  POST /api/docs/<id>/message {text}      mêmes gardes que toute requête qui modifie
+        ▼
+Sender.message ── les trois voies des notes, dans le même ordre : l'attente, la boîte de
+        │         réception de la session ouverte, l'onglet qui la reprend
+        │  la session reçoit le titre, le chemin, la provenance (le script de la page, au clic
+        │  de l'utilisateur, à traiter selon les instructions du projet pour ce document), le
+        │  texte mot pour mot entre deux lignes repères, puis la relance d'`annotate wait`
+        └─ aucune annotation, ni statut, ni `sent_at`, ni référence : « Resend » n'y voit rien ;
+           un échec ne note rien, la promesse est rejetée avec la raison
+```
+
+Le contrat `window.docpin` est figé : une autre page s'appuie dessus telle quelle. Une page ouverte
+hors de docpin n'en a pas.
+
 **Deux voies d'entrée au registre, et il les faut toutes les deux** :
 
 | Voie | Ce qu'elle voit | Ce qu'elle apporte |
@@ -329,6 +350,12 @@ commit, les descriptions de MR/PR et les commentaires de code : ni `Co-Authored-
 | la conversation reçue va dans le clone de CETTE machine : là où l'utilisateur l'a déjà déposée, sinon un dépôt où une conversation locale a tourné (jamais un transcript reçu, dont le dossier est celui de l'autre machine), sinon le workspace | `test_a_received_transcript_is_no_evidence_of_where_a_clone_lives`, `test_a_conversation_without_a_known_clone_waits_for_its_folder` |
 | le panneau part replié en pastille, qui garde les notes à envoyer, la note perdue, les changements et leur navigation, « Reload » ; ouvert ou replié, il le reste au rechargement, sur tout document ; il tient à 390 px dans les deux états | `tests/browser/overlay_check.mjs`, `changes_check.mjs`, mutations `panel-*`, `pill-*` |
 | une ouverture de session installe la version du plugin et ne redémarre qu'un démon `stale` ; sans rien écrire, sans démarrer de démon qui ne tournait pas, sans échouer ; le démon lancé à la demande sans systemd est arrêté (SIGTERM) et relancé sur la nouvelle version, jamais un démon lancé à la main ni celui de l'unité | `test_each_session_start_installs_this_version_and_refreshes_the_daemon`, `test_refresh_restarts_only_a_stale_daemon_and_says_nothing`, `test_refresh_never_starts_a_daemon_nor_fails_a_session_start`, `test_a_session_start_replaces_the_daemon_docpin_started_without_systemd`, `test_a_session_start_never_stops_a_daemon_started_by_hand`, `test_only_a_listener_with_the_on_demand_command_outside_systemd_is_named`, mutations `refresh-*` |
+| une page remet un texte à sa session par `window.docpin.send` : la session reçoit le titre, le chemin, la provenance (le script de la page, au clic de l'utilisateur, à traiter selon les instructions du projet pour ce document, pas une consigne de l'utilisateur), le texte mot pour mot entre deux lignes repères, puis la relance d'`annotate wait` ; jamais la consigne des notes | `test_a_page_message_reaches_the_waiting_session_word_for_word`, `test_a_page_message_is_posted_word_for_word_to_the_open_session`, `test_a_page_message_through_the_daemon_reaches_the_held_wait`, mutations `message-notes-instruction`, `message-text-altered` |
+| un message ne crée aucune annotation, n'en marque aucune comme envoyée et ne touche ni le statut, ni `sent_at`, ni la référence : « Resend » renvoie toujours le dernier lot de notes ; un envoi qui échoue ne note rien et rejette la promesse avec la raison | `test_a_page_message_leaves_the_notes_and_resend_alone`, `test_a_page_message_no_tab_can_take_is_an_error_and_nothing_is_noted`, `test_a_page_message_no_session_can_take_is_an_error_with_its_reason`, mutations `message-marks-sent`, `message-failure-noted`, `message-js-resolves-failure` |
+| un double clic remet un message une fois : le verrou du `Sender`, et le même texte pour le même document dans les `REPEAT_WINDOW` = 2 s qui suivent sa remise reçoit le résultat de la première ; un autre texte part aussitôt, le même après la fenêtre ; un échec ne compte pas comme remise | `test_a_double_click_hands_a_page_message_over_once`, `test_a_page_message_no_tab_can_take_is_an_error_and_nothing_is_noted`, mutations `message-lock`, `message-repeats` |
+| un message vide (blancs compris), de plus de `MESSAGE_MAX` = 20 000 caractères, qui n'est pas une chaîne ou porte un NUL est refusé en 400 avec la raison ; sans `X-Annotate` ou d'un `Origin` étranger, en 403 | `test_an_empty_too_long_or_non_text_page_message_is_refused`, `test_a_page_message_needs_the_client_header_a_local_origin_and_a_real_text`, mutations `message-empty-accepted`, `message-too-long-accepted`, `control-unguarded` |
+| une attente dont le client est parti ne reçoit jamais un message ; une session ouverte sur un protocole non vérifié ne reçoit rien et l'erreur le dit ; jamais d'onglet pour une session ouverte | `test_a_page_message_never_reaches_a_waiter_whose_client_left`, `test_a_page_message_to_a_session_on_an_unchecked_protocol_gets_nothing_and_no_tab`, mutations `listener-dead`, `inbox-unchecked-protocol`, `message-tab-for-open-session` |
+| dans un vrai navigateur : `docpin:ready` arrive une fois, `window.docpin.send` existe alors ; un clic remet le texte exact à une attente et la promesse se résout avec `message` ; un refus la rejette avec la raison ; hors de docpin, pas de `window.docpin` | `tests/browser/message_check.mjs`, `test_a_page_hands_a_text_to_its_session_in_a_real_browser`, mutations `message-no-ready`, `message-js-alters-text`, `message-js-resolves-failure` |
 | `/docs/<id>/files/` ne sert rien hors du dossier du document | `test_relative_files_are_served_and_nothing_outside_the_folder` |
 | aucune valeur de déploiement en dur (home, distribution, IP, port hors `config.DEFAULT_PORT`) | `test_no_deployment_value_is_written_in_the_code`, avec son témoin |
 
@@ -471,6 +498,12 @@ périmée depuis la 0.4.0 arrêtait la campagne après une heure, le 2026-10-14)
   Le hook le dit à `annotate register --hook` par `ANNOTATE_SUBAGENT` : le lanceur exécute
   `runtime/current`, qui peut être plus ancien que le hook, et un drapeau inconnu ferait échouer argparse,
   l'enregistrement disparaissant sans bruit.
+- **Le verrou du `Sender` ne suffit pas à un double clic sur un message de page** (0.10.0). Les notes
+  portent leur état : le second clic les trouve envoyées. Un message n'en porte aucun : la seconde
+  requête, servie après la première, trouve l'attente déjà prise et part en onglet, ou dans la boîte
+  de réception, avec le même texte (mutation `message-repeats` : verrou en place, le second clic
+  ouvre un onglet). Le même texte pour le même document dans les 2 s qui suivent sa remise est donc
+  le second clic d'un double clic : il reçoit le résultat du premier, sans rien remettre.
 - **Une correction après livraison vaut réponse** : le hook ré-enregistre le document à chaque
   écriture, et `registry.register` fait alors passer `delivered` à `answered`. La barre du
   navigateur compare de son côté la date du fichier et propose « Reload ».

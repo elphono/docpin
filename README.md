@@ -148,6 +148,39 @@ a script or a helper agent wrote them, within 30 seconds.
 tab resumes that conversation, where you type the next message. An open session's id is not
 clickable: it already has its terminal.
 
+## A page that sends something back
+
+Some pages a session writes are small tools rather than prose: a checklist, a task board. Their own
+script can hand a text to the session that wrote them, the way **Send to session** hands your notes:
+
+```js
+function ready() {
+  document.querySelector('#hand-over').addEventListener('click', async () => {
+    const status = document.querySelector('#status');
+    try {
+      status.textContent = (await window.docpin.send('done task-3')).message;  // where it went
+    } catch (err) {
+      status.textContent = err.message;                                       // why it did not go
+    }
+  });
+}
+if (window.docpin) ready();
+else document.addEventListener('docpin:ready', ready, { once: true });
+```
+
+- `window.docpin` exists only when docpin serves the page, and `docpin:ready` fires once on
+  `document` when it does. Opened as a plain file, the page has neither: keep a fallback, such as
+  copying to the clipboard.
+- The text takes the notes' way: the session that waits, else the open session (behind its
+  *Approve / Deny* dialog), else a terminal tab that resumes it. The promise resolves once a session
+  has it, and is rejected with the reason otherwise.
+- The session gets the document's title and path, then the text word for word, told that it came
+  from the page's script on your click, not typed by you, and that it handles it as the project's
+  instructions say for that document.
+- Up to 20,000 characters; an empty text is refused. The same text sent again within two seconds (a
+  double click) is handed over once. A message is not a note: it adds none, and **Resend** still
+  sends your last notes.
+
 ## Update, uninstall
 
 In a terminal:
@@ -193,7 +226,8 @@ annotate status
 The daemon listens on `127.0.0.1` only, and `send` starts a session that is allowed to edit files, so a
 web page you merely visit must not be able to trigger it: every request that changes anything needs the
 custom `X-Annotate` header (which forces a CORS preflight the daemon never grants), a local `Origin`,
-and a `Host` that names localhost (DNS rebinding). `/docs/<id>/files/` serves nothing outside the
+and a `Host` that names localhost (DNS rebinding); a page's `docpin.send` goes through the same
+checks. `/docs/<id>/files/` serves nothing outside the
 document's folder, symbolic links included. A conversation sent to your other machine is compressed and
 encrypted on this one (AES-256 through `openssl`, with an HMAC checked before anything is decrypted),
 only from the folders you allowed; the passphrase and Google's token stay in a file only you can read.

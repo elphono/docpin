@@ -265,3 +265,31 @@ def test_an_inbox_that_takes_the_line_and_ignores_it_counts_as_delivered(tmp_pat
         assert registry.pending(registry.list_annotations(doc)) == [] and not entry["last_error"]
     finally:
         srv.close()
+
+
+def test_a_page_message_is_posted_word_for_word_to_the_open_session(box, make_doc):
+    register_session("s-1", box.path)
+    doc = registry.register(make_doc("<p>x</p>"), session="s-1")["id"]
+    entry = registry.get(doc)
+    opener = RecordingOpener()
+    text = 'done task-3\n  "quoted" <b>é</b>'
+    result = sender.Sender(Config(), opener=opener).message(doc, text)
+    box.wait()
+    assert result["target"] == "inbox" and result["kind"] == "message"
+    assert f"\n{text}\n" in box.lines[0]["message"]["content"]
+    assert opener.calls == [] and registry.get(doc) == entry
+
+
+@pytest.mark.parametrize("protocol", [2, None, "1"])
+def test_a_page_message_to_a_session_on_an_unchecked_protocol_gets_nothing_and_no_tab(
+        box, make_doc, protocol):
+    register_session("s-1", box.path, protocol=protocol, version="9.9.9")
+    doc = registry.register(make_doc("<p>x</p>"), session="s-1")["id"]
+    entry = registry.get(doc)
+    opener = RecordingOpener()
+    send = sender.Sender(Config(), opener=opener)
+    for text in ("done task-3", "done task-3"):         # the next click too
+        with pytest.raises(sender.SendError, match=r"did not take the message.*9\.9\.9"):
+            send.message(doc, text)
+    assert box.lines == [] and opener.calls == []        # no post, never a tab
+    assert registry.get(doc) == entry

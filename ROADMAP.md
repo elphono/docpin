@@ -4,6 +4,14 @@ What is shipped, what is next, and what is deliberately not on the list. Items m
 done)** have a written design in [docs/etude-reutilisation.html](docs/etude-reutilisation.html);
 items marked **(proposal)** are ideas, not commitments.
 
+## Shipped — v0.10
+
+- **A page can hand a text to its session** (v0.10): a page that is a tool (a checklist, a task
+  board) calls `window.docpin.send(text)` from its own script, on a click of the user; the text takes
+  the notes' three ways, word for word, and the session is told it came from the page, not from the
+  user's keyboard. The promise resolves with where it went, or is rejected with the reason. It adds
+  no note and leaves **Resend** alone.
+
 ## Shipped — v0.5 to v0.9
 
 - **Resume a closed session from the home page** (v0.9): its id chip opens a terminal tab with

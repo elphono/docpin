@@ -23,6 +23,11 @@
  * ("… the [[Second]] paragraph, which …"),
  * or, in a figure, the label nearest to the click (user note, 2026-10-05:
  * "the element chosen is too wide to say what the note designates").
+ *
+ * The page's own script gets `window.docpin`, and `docpin:ready` on `document`
+ * once it exists: `docpin.send(text)` hands a text to the session as "Send to
+ * session" hands the notes (a page that is a tool, a checklist, rather than
+ * prose). A page opened outside docpin has no `window.docpin`.
  */
 (() => {
   'use strict';
@@ -675,6 +680,20 @@
       .map((a) => a.finished)).then(schedule);
   }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
   document.addEventListener('scroll', (e) => { if (e.target !== document) schedule(); }, true);
+
+  // -- the page's own script ---------------------------------------------------
+  // send(text): resolved with {message, target, …} once a session has the text,
+  // rejected with an Error whose message is the reason. Nothing else of the
+  // overlay changes: the page shows the outcome as it sees fit.
+  window.docpin = Object.freeze({
+    send(text) {
+      if (typeof text !== 'string') {
+        return Promise.reject(new Error('docpin.send takes a string, not ' + typeof text));
+      }
+      return call('POST', '/message', { text });
+    },
+  });
+  document.dispatchEvent(new CustomEvent('docpin:ready'));
 
   async function poll() {
     await refreshEntry();

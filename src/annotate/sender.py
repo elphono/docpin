@@ -21,11 +21,27 @@ cannot be opened leaves them sendable, with the reason in `last_error`; the
 user decides whether to click again. Nothing retries on its own (the
 remarkable-sync lesson of 2026-08-31: a retry loop outside the unit that
 knows the difference re-deposited the same document three times).
+
+**A page's own script hands a text over the same three ways** (`message`,
+`window.docpin.send` in the overlay): the session that waits, else the open
+session's inbox, else a tab. A message is not a note: it creates no
+annotation, marks none as sent, takes no reference copy and leaves `sent_at`,
+so "Resend" still sends the last batch of NOTES. Nothing is noted when it
+fails either: the page's promise is rejected with the reason.
+
+**The lock alone does not make a double click deliver once.** Notes carry
+their state: the second click finds them sent. A message carries none: the
+second request, served after the first, finds the waiter gone and would open
+a tab, or post to the inbox, with the same text. The same text for the same
+document within `REPEAT_WINDOW` of its delivery is therefore the second click
+of a double click, answered with the first delivery's result.
 """
 from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -44,6 +60,34 @@ class NothingToSend(SendError):
     """The document has no unsent annotation."""
 
 
+class InvalidMessage(SendError):
+    """A page's text cannot be handed over: not text, empty, or too long."""
+
+
+# A page hands over its state, not a document: 20 000 characters is about
+# 5 000 tokens of a session's context.
+MESSAGE_MAX = 20_000
+# The second click of a double click comes within the system's double-click
+# time (500 ms by default on Windows) of the first; the delivery itself (a tab
+# that opens) may take most of the rest.
+REPEAT_WINDOW = 2.0
+
+
+def check_message(text: object) -> str:
+    """The page's text, as is, or InvalidMessage with the reason."""
+    if not isinstance(text, str):
+        raise InvalidMessage(f"the message must be a string, not {type(text).__name__}")
+    if not text.strip():
+        raise InvalidMessage("the message is empty: nothing to send")
+    if len(text) > MESSAGE_MAX:
+        raise InvalidMessage(f"the message has {len(text)} characters, more than "
+                             f"{MESSAGE_MAX}: send a summary of the page's state")
+    if "\x00" in text:
+        raise InvalidMessage("the message holds a NUL character, which no session "
+                             "can receive")
+    return text
+
+
 def _stamp() -> str:
     # Microseconds: the stamp identifies a batch, two must never collide.
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -52,29 +96,38 @@ def _stamp() -> str:
 def describe(result: dict[str, Any]) -> str:
     """Where the notes went, in one line: what the CLI prints, and what the
     overlay and the index page show (one wording, written once)."""
-    count = result.get("count")
+    what = "The message" if result.get("kind") == "message" else \
+        f"{result.get('count')} note(s)"
     if result.get("target") == "inbox":
-        return (f"{count} note(s) posted to the open session {result.get('name')}: "
+        said = (f"{what} posted to the open session {result.get('name')}: "
                 f"approve the message in that terminal.")
-    if result.get("target") == "session":
+    elif result.get("target") == "session":
         session = result.get("session") or ""
-        return f"{count} note(s) delivered to the open session {session}".rstrip() + \
+        said = f"{what} delivered to the open session {session}".rstrip() + \
             ": it answers there."
-    if result.get("fresh"):
-        return f"{count} note(s) opened in a terminal tab, in a NEW session."
-    return (f"{count} note(s) opened in a terminal tab: no open session listened, "
-            f"session {result.get('session')} resumed there.")
+    elif result.get("fresh"):
+        said = f"{what} opened in a terminal tab, in a NEW session."
+    else:
+        said = (f"{what} opened in a terminal tab: no open session listened, "
+                f"session {result.get('session')} resumed there.")
+    if result.get("repeat"):
+        said += " The same text came again at once (a double click): handed over once."
+    return said
 
 
 class Sender:
     def __init__(self, cfg: Config, board: listeners.Board | None = None,
-                 opener: Any = terminal.open_session) -> None:
+                 opener: Any = terminal.open_session,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._cfg = cfg
         self.board = board or listeners.Board()
         self._open = opener
         # One dispatch at a time: a double click would otherwise read the same
         # unsent notes twice, deliver them once, and open a tab with them too.
         self._lock = threading.Lock()
+        self._clock = clock
+        # doc id -> (text, clock at delivery, result) of its last page message
+        self._last_message: dict[str, tuple[str, float, dict[str, Any]]] = {}
 
     @property
     def opener(self) -> Any:
@@ -136,6 +189,23 @@ class Sender:
         Never a terminal tab from here, even when every post fails: the
         session IS open, and a tab would resume it a second time (the duplicate
         of 2026-10-06). The notes then stay sendable, with the reason."""
+        target, errors = self._post_first(doc_id, text, opened)
+        if target is not None:
+            name = str(target.get("name") or target.get("pid"))
+            self._settle(doc_id, items, target="inbox")
+            log.info("%d note(s) of %s posted to the inbox of the open session %s",
+                     len(items), doc_id, name)
+            return {"doc_id": doc_id, "count": len(items), "target": "inbox",
+                    "session": str(target.get("sessionId", "")), "name": name}
+        reason = "; ".join(errors)
+        registry.update(doc_id, last_error=reason[:500])
+        raise SendError(f"the session is open but its inbox did not take the notes "
+                        f"(they stay to send): {reason}")
+
+    def _post_first(self, doc_id: str, text: str, opened: list[dict[str, Any]]
+                    ) -> tuple[dict[str, Any] | None, list[str]]:
+        """Post `text` into the first open session whose inbox takes it:
+        (that session, None if none) and the reason each other one refused."""
         errors = []
         for target in opened:                 # most recently active first
             if not inbox.verified(target):
@@ -150,16 +220,56 @@ class Sender:
             except inbox.InboxError as exc:
                 errors.append(str(exc))
                 continue
+            return target, errors
+        return None, errors
+
+    def message(self, doc_id: str, text: object) -> dict[str, Any]:
+        """Hand a text from the document's own script to its session, by the
+        notes' three ways, without touching the notes or the registry."""
+        text = check_message(text)
+        with self._lock:
+            entry = registry.get(doc_id)
+            last = self._last_message.get(doc_id)
+            if last and last[0] == text and self._clock() - last[1] < REPEAT_WINDOW:
+                log.info("a page message of %s came again at once: handed over once", doc_id)
+                return {**last[2], "repeat": True}
+            result = self._hand_message(doc_id, entry, text)
+            self._last_message[doc_id] = (text, self._clock(), result)
+            return result
+
+    def _hand_message(self, doc_id: str, entry: dict[str, Any], text: str) -> dict[str, Any]:
+        found: dict[str, Any] = {"doc_id": doc_id, "kind": "message"}
+        waiter = self.board.deliver(doc_id, prompt.build_message(entry, text))
+        if waiter is not None:
+            log.info("a page message of %s delivered to the open session %s", doc_id,
+                     waiter.session or "(unknown id)")
+            return {**found, "target": "session", "session": waiter.session}
+        session_id = entry.get("session_id", "")
+        open_now = inbox.open_sessions(session_id) if session_id else []
+        if open_now:
+            target, errors = self._post_first(doc_id, prompt.build_message(entry, text),
+                                              open_now)
+            if target is None:
+                raise SendError(f"the session is open but its inbox did not take the "
+                                f"message: {'; '.join(errors)}")
             name = str(target.get("name") or target.get("pid"))
-            self._settle(doc_id, items, target="inbox")
-            log.info("%d note(s) of %s posted to the inbox of the open session %s",
-                     len(items), doc_id, name)
-            return {"doc_id": doc_id, "count": len(items), "target": "inbox",
-                    "session": str(target.get("sessionId", "")), "name": name}
-        reason = "; ".join(errors)
-        registry.update(doc_id, last_error=reason[:500])
-        raise SendError(f"the session is open but its inbox did not take the notes "
-                        f"(they stay to send): {reason}")
+            log.info("a page message of %s posted to the inbox of the open session %s",
+                     doc_id, name)
+            return {**found, "target": "inbox", "session": str(target.get("sessionId", "")),
+                    "name": name}
+        cwd = str(registry.usable_cwd(entry.get("cwd"), Path(entry["path"])))
+        resume = session_id if session_id and claude.resumable(session_id) else None
+        try:
+            program = self._open(doc_id, cwd, self._cfg.claude_bin, resume,
+                                 prompt.build_message(entry, text, fresh=resume is None))
+        except terminal.TerminalError as exc:
+            log.error("no session for a page message of %s: %s", doc_id, exc)
+            raise SendError(f"no open session listens to this document, and no "
+                            f"terminal could be opened: {exc}") from exc
+        log.info("a page message of %s opened in a %s (%s)", doc_id, program,
+                 f"session {resume} resumed" if resume else "new session")
+        return {**found, "target": "terminal", "session": resume or "",
+                "fresh": resume is None}
 
     def resend(self, doc_id: str) -> dict[str, Any]:
         """Put the last batch back to send, then send it: for notes an inbox

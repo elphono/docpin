@@ -14,6 +14,7 @@ import time
 import pytest
 
 from annotate import claude, listeners, registry, sender, terminal
+from annotate import prompt as prompts
 from annotate.config import Config
 from fakes import RecordingOpener, transcript
 
@@ -187,3 +188,129 @@ def test_a_session_folder_that_vanished_falls_back_to_the_documents_repo(doc, se
     send.dispatch(doc)
     repo = str(registry._default_cwd(__import__("pathlib").Path(registry.get(doc)["path"])))
     assert opener.calls[0]["cwd"] == repo and registry.get(doc)["cwd"] == repo
+
+
+# -- a text from the page's own script (window.docpin.send) -------------------
+
+PAGE_TEXT = 'done task-3\n  task-5: "blocked" <b>é</b> $HOME `x`\n'
+
+
+def test_a_page_message_reaches_the_waiting_session_word_for_word(doc, send, opener):
+    thread, box = listen(send.board, doc, session="sess-live")
+    result = send.message(doc, PAGE_TEXT)
+    thread.join(5)
+    assert result == {"doc_id": doc, "kind": "message", "target": "session",
+                      "session": "sess-live"}
+    text = box["waiter"].prompt  # type: ignore[union-attr]
+    entry = registry.get(doc)
+    assert f'Document: "{entry["title"]}"' in text and f"Path: {entry['path']}" in text
+    assert f"\n{prompts.MESSAGE_BEGIN}\n{PAGE_TEXT}\n{prompts.MESSAGE_END}\n" in text
+    assert "this document's own script" in text and "clicked" in text
+    assert "not an instruction the user typed" in text
+    assert "as this project's instructions say for this document" in text
+    assert text.rstrip().endswith(f"annotate wait {doc}`")
+    assert "edit the file in place" not in text and "note(s) from the user" not in text
+    assert opener.calls == []
+    assert sender.describe(result) == \
+        "The message delivered to the open session sess-live: it answers there."
+
+
+def test_a_page_message_leaves_the_notes_and_resend_alone(doc, send, opener):
+    registry.replace_annotations(doc, [note("n1", "first batch")])
+    send.dispatch(doc)                                   # a tab: the last batch is n1
+    registry.replace_annotations(doc, registry.list_annotations(doc) +
+                                 [note("n2", "still to send")])
+    entry, items = registry.get(doc), registry.list_annotations(doc)
+    for _ in range(3):
+        thread, _box = listen(send.board, doc)
+        send.message(doc, f"{PAGE_TEXT} round {_}")
+        thread.join(5)
+    assert registry.get(doc) == entry                    # status, sent_at, baseline, error
+    assert registry.list_annotations(doc) == items       # none created, none marked sent
+    result = send.resend(doc)
+    assert result["count"] == 2                          # n1 put back, with n2
+    assert "first batch" in opener.calls[-1]["prompt"]
+    assert PAGE_TEXT not in opener.calls[-1]["prompt"]
+
+
+def test_a_double_click_hands_a_page_message_over_once(doc, opener):
+    class SlowBoard(listeners.Board):
+        def deliver(self, doc_id, prompt):
+            time.sleep(0.3)
+            return super().deliver(doc_id, prompt)
+
+    now = [100.0]
+    send = sender.Sender(Config(), board=SlowBoard(), opener=opener, clock=lambda: now[0])
+    thread, box = listen(send.board, doc)
+    outcomes: list[dict] = []
+    clicks = [threading.Thread(target=lambda: outcomes.append(send.message(doc, "done task-3")))
+              for _ in range(2)]
+    for c in clicks:
+        c.start()
+        time.sleep(0.05)
+    for c in clicks:
+        c.join(5)
+    thread.join(5)
+    assert [o["target"] for o in outcomes] == ["session", "session"]
+    assert sorted(bool(o.get("repeat")) for o in outcomes) == [False, True]
+    assert "handed over once" in sender.describe(outcomes[1])
+    assert opener.calls == []                            # no second delivery in a tab
+    # Another text goes at once; the same text goes again once the window passed.
+    send.message(doc, "done task-4")
+    now[0] += sender.REPEAT_WINDOW + 0.1
+    send.message(doc, "done task-3")
+    assert [c["prompt"].count("done task-") for c in opener.calls] == [1, 1]
+    assert "done task-4" in opener.calls[0]["prompt"]
+    assert "done task-3" in opener.calls[1]["prompt"]
+
+
+def test_a_page_message_never_reaches_a_waiter_whose_client_left(doc, send, opener):
+    state = {"alive": True}
+    box: dict[str, object] = {}
+    thread = threading.Thread(target=lambda: box.update(waiter=send.board.wait(
+        doc, "sess-gone", "/", lambda: state["alive"], 10)), daemon=True)
+    thread.start()
+    for _ in range(200):
+        if send.board.listening(doc):
+            break
+        time.sleep(0.01)
+    state["alive"] = False                               # the session ended
+    result = send.message(doc, "done task-3")
+    thread.join(5)
+    assert box["waiter"] is None
+    assert result["target"] == "terminal" and "done task-3" in opener.calls[0]["prompt"]
+
+
+def test_a_page_message_resumes_its_session_or_opens_a_new_one(doc, send, opener):
+    send.message(doc, "done task-3")                     # no transcript for sess-1
+    transcript(claude.projects_dir(), "sess-1")
+    result = send.message(doc, "done task-4")
+    first, second = opener.calls
+    assert first["resume"] is None and first["prompt"].startswith(
+        "You did not produce this document")
+    assert second["resume"] == "sess-1" and "read it first" not in second["prompt"]
+    assert result["fresh"] is False and second["cwd"] == registry.get(doc)["cwd"]
+
+
+def test_a_page_message_no_tab_can_take_is_an_error_and_nothing_is_noted(doc):
+    opener = RecordingOpener(fail=terminal.TerminalError("wt.exe exited 1"))
+    failing = sender.Sender(Config(), opener=opener)
+    entry = registry.get(doc)
+    for _ in range(2):                                   # a failure is never a repeat
+        with pytest.raises(sender.SendError, match="no terminal could be opened: wt.exe"):
+            failing.message(doc, "done task-3")
+    assert len(opener.calls) == 2
+    assert registry.get(doc) == entry and registry.list_annotations(doc) == []
+
+
+@pytest.mark.parametrize("text", ["", "  \n\t", "x" * (sender.MESSAGE_MAX + 1), None, 3,
+                                  ["done"], "a\x00b"],
+                         ids=["empty", "blank", "too-long", "none", "number", "list", "nul"])
+def test_an_empty_too_long_or_non_text_page_message_is_refused(doc, send, opener, text):
+    thread, box = listen(send.board, doc)
+    with pytest.raises(sender.InvalidMessage):
+        send.message(doc, text)
+    assert opener.calls == [] and send.board.listening(doc)
+    send.message(doc, "x" * sender.MESSAGE_MAX)          # the longest one goes
+    thread.join(5)
+    assert box["waiter"].prompt.count("x" * sender.MESSAGE_MAX) == 1  # type: ignore[union-attr]

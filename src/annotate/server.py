@@ -18,6 +18,9 @@
     POST   /api/docs/<id>/new-session        same, in a NEW session (terminal tab)
     POST   /api/docs/<id>/resend             the last batch back to send, then send
     POST   /api/docs/<id>/wait               held until notes come (`annotate wait`)
+    POST   /api/docs/<id>/message {text}     a text from the page's own script
+                                             (`window.docpin.send`) to its session, by
+                                             the notes' three ways; no note touched
     GET    /api/docs/<id>/baseline           the reference (the file at the last send)
                                              and the file now, raw: the page compares them
     POST   /api/docs/<id>/baseline           "Mark as read": the file now becomes the reference
@@ -258,6 +261,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except sender.NothingToSend as exc:
             self._error(HTTPStatus.CONFLICT, str(exc))
+        except sender.InvalidMessage as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except service.ServiceError as exc:
             self._error(HTTPStatus.CONFLICT, str(exc))
         except (folders.FoldersError, scanner.ScanError, cleanup.CleanupError) as exc:
@@ -587,6 +592,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.OK, {**result, "message": sender.describe(result)})
         if method == "POST" and action == "wait":
             return self._wait(doc_id)
+        if method == "POST" and action == "message":
+            body = self._body()
+            text = body.get("text") if isinstance(body, dict) else None
+            result = self.server.sender.message(doc_id, text)
+            return self._json(HTTPStatus.OK, {**result, "message": sender.describe(result)})
         if method == "POST" and action == "session":
             return self._attach(doc_id)
         if action == "baseline":

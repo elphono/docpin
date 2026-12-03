@@ -814,3 +814,45 @@ def test_an_arrival_whose_tab_cannot_open_is_an_http_error_with_its_reason(daemo
     assert len(daemon.opener.calls) == 1
     # The daemon still answers on a fresh connection.
     assert daemon.request("GET", "/api/docs")[0] == 200
+
+
+def test_a_page_message_through_the_daemon_reaches_the_held_wait(daemon, make_doc):
+    doc_id = registry.register(make_doc("<p>Hello</p>"), session="s0")["id"]
+    thread, box = _hold(daemon, doc_id)
+    status, body = daemon.request("POST", f"/api/docs/{doc_id}/message",
+                                  {"text": "done task-3"})
+    thread.join(10)
+    assert (status, body["target"], body["session"]) == (200, "session", "abc-123")
+    assert body["message"] == "The message delivered to the open session abc-123: it answers there."
+    answer_status, answer = box["answer"]  # type: ignore[misc]
+    assert answer_status == 200 and "\ndone task-3\n" in answer["prompt"]
+    assert daemon.opener.calls == [] and registry.list_annotations(doc_id) == []
+
+
+def test_a_page_message_needs_the_client_header_a_local_origin_and_a_real_text(
+        daemon, make_doc):
+    doc_id = registry.register(make_doc("<p>Hello</p>"), session="s0")["id"]
+    path = f"/api/docs/{doc_id}/message"
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
+    conn.request("POST", path, body=b'{"text": "done"}',
+                 headers={"Host": f"localhost:{daemon.port}"})
+    assert conn.getresponse().status == 403              # header missing
+    conn.close()
+    assert daemon.request("POST", path, {"text": "done"},
+                          headers={"Origin": "https://evil.example"})[0] == 403
+    for body, reason in (({"text": ""}, "empty"), ({"text": " "}, "empty"),
+                         ({"text": "x" * (sender.MESSAGE_MAX + 1)}, "more than"),
+                         ({}, "must be a string"), (["done"], "must be a string")):
+        status, answer = daemon.request("POST", path, body)
+        assert status == 400 and reason in answer["error"], (body, status, answer)
+    assert daemon.opener.calls == []
+    assert daemon.request("POST", "/api/docs/nope1234/message", {"text": "done"})[0] == 404
+
+
+def test_a_page_message_no_session_can_take_is_an_error_with_its_reason(daemon, make_doc):
+    doc_id = registry.register(make_doc("<p>Hello</p>"), session="s0")["id"]
+    entry = registry.get(doc_id)
+    daemon.opener.fail = terminal.TerminalError("no terminal here")
+    status, body = daemon.request("POST", f"/api/docs/{doc_id}/message", {"text": "done"})
+    assert status == 500 and "no terminal could be opened: no terminal here" in body["error"]
+    assert registry.get(doc_id) == entry                 # nothing noted as delivered
