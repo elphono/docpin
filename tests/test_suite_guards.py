@@ -60,7 +60,9 @@ def test_kill_of_a_process_the_test_started_is_allowed():
 
 def test_the_data_directory_is_not_the_real_one(tmp_path):
     assert config.data_dir().is_relative_to(tmp_path)
-    assert not config.data_dir().is_relative_to(Path.home() / ".local")
+    # The real one, not all of ~/.local: a --basetemp under ~/.local/state is
+    # where the suite runs on the author's machine.
+    assert not config.data_dir().is_relative_to(Path.home() / ".local" / "share" / "annotate")
 
 
 def test_the_claude_transcripts_are_not_the_real_ones(tmp_path):
