@@ -1,6 +1,7 @@
 /*
- * The index page: every control of the tray icon, in the browser (decision of
- * 2026-10-05: "il faut qu'on ait tous les contrôles qu'on a dans la pastille").
+ * The index page: every control of docpin, in the browser (decision of
+ * 2026-10-05: "il faut qu'on ait tous les contrôles qu'on a dans la pastille";
+ * since 2026-12-09 the tray icon only offers "Restart daemon").
  *
  * Per document: Open and Send to session in sight; under More: New session,
  * Attach to session… and Detach, Unmanage, Delete file. A document without a
@@ -15,7 +16,8 @@
  * terminal tab, without a prompt (POST /api/sessions/<id>/resume); an open
  * session keeps a plain chip, since it never gets a second tab.
  * For the daemon: Restart and Stop. Start is the one control that cannot live
- * here: a stopped daemon serves no page to click it on; the tray keeps it.
+ * here: a stopped daemon serves no page to click it on; the tray icon's
+ * "Restart daemon" starts it.
  * For the tracked folders (decision of 2026-10-07): add one under the home
  * directory, remove one, and "Rescan", which registers what was written in
  * the last N days and unmanages the older documents (never a protected one:
@@ -28,7 +30,7 @@
  * store (Google Drive, or a folder another program syncs), the passphrase, the
  * folders allowed to leave this machine, "Send a session…" (the same picker),
  * and what arrived here, with Resume here or the folder it goes in.
- * Everything goes through the same API as the tray, with the same guard:
+ * Everything goes through the daemon's API, with its guard:
  * every POST/DELETE carries `X-Annotate`, and this page's Origin is the
  * daemon's own. Data reaches the DOM through textContent only: a document
  * title is not markup.
@@ -1033,7 +1035,7 @@
     } catch (err) {
       daemonLine.className = 'down';
       daemonText.textContent = 'Daemon unreachable (' + err.message + '): start it from the ' +
-        'tray icon, Daemon > start';
+        'tray icon, Restart daemon';
     }
   }
 
@@ -1045,9 +1047,9 @@
   $('stale-restart').addEventListener('click', restart);
   $('stop').addEventListener('click', (e) => act(e.currentTarget, async () => {
     if (!confirm('Stop the daemon? This page will stop working until it is started again ' +
-                 'from the tray icon (Daemon > start).')) return '';
+                 'from the tray icon (Restart daemon).')) return '';
     await call('POST', '/api/daemon/stop');
-    return 'Stop asked to systemd. Start it again from the tray icon (Daemon > start).';
+    return 'Stop asked to systemd. Start it again from the tray icon (Restart daemon).';
   }));
 
   $('add-folder').addEventListener('submit', (e) => {

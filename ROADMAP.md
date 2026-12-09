@@ -4,6 +4,12 @@ What is shipped, what is next, and what is deliberately not on the list. Items m
 done)** have a written design in [docs/etude-reutilisation.html](docs/etude-reutilisation.html);
 items marked **(proposal)** are ideas, not commitments.
 
+## Shipped — v0.11
+
+- **The Windows tray icon offers only Restart daemon** (v0.11): its menu no longer lists the tracked
+  documents, a list that grew too long too fast. The icon's colour and tooltip still say what the
+  daemon holds, a left click opens the home page, which keeps every other control.
+
 ## Shipped — v0.10
 
 - **A page can hand a text to its session** (v0.10): a page that is a tool (a checklist, a task

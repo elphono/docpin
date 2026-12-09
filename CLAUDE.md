@@ -27,7 +27,7 @@ démon `annotate serve` (127.0.0.1:8765, service systemd utilisateur)
         │  GET /docs/<id> : le HTML du disque + overlay (annotate.js)
         ▼
 navigateur Windows ── Alt+clic → épingle + note ── PUT /api/docs/<id>/annotations
-        │  « Send to session » (barre, pastille ou `annotate send <id>`)
+        │  « Send to session » (barre, page d'accueil ou `annotate send <id>`)
         ▼
 une session attend ? ── oui ─► `annotate wait` rend les notes et sort : Claude Code réveille
         │                     LA conversation ouverte, qui corrige x.html puis relance wait
@@ -90,7 +90,7 @@ absolu, existant) ; `folders.wanted` le consulte, donc le hook, le parcours, le 
 (`registry.protection`, voir le rescan) ; retirer l'exclusion ne les ramène pas tant qu'ils ne
 sont pas réécrits.
 
-**Le rattrapage est celui de l'utilisateur, et il est borné** : « Rescan » (page, pastille,
+**Le rattrapage est celui de l'utilisateur, et il est borné** : « Rescan » (page d'accueil,
 `annotate rescan`) et l'ajout d'un dossier prennent les fichiers des N derniers jours (7 par défaut)
 — un rattrapage complet aurait ramené 100 documents d'un coup. Il ne ramène pas un document passé en
 « Unmanage » tant qu'il n'a pas été réécrit (`forgotten.json`, date du fichier au moment de
@@ -133,13 +133,21 @@ rescan, `register` : `registry.register` le retire de l'index) sort de l'index s
 un fichier hors de l'index ne l'est jamais. `annotate cleanup --list` montre les dates prévues,
 `--run` applique ce qui est dû.
 
-**La page d'accueil (`/`, ouverte d'un clic gauche sur la pastille) porte tous les contrôles
-de la pastille** : par document Open, Send to session, New session, Unmanage, Delete file ; les
+**La pastille ne propose plus qu'une entrée, « Restart daemon »** (décision du 2026-12-09 : son
+menu listait tous les documents suivis, et la liste devenait beaucoup trop longue trop vite). Un clic
+droit n'offre que `systemctl --user restart <unité>`, par `wsl.exe` ; un restart démarre aussi une
+unité arrêtée, c'est donc aussi le geste de démarrage. La couleur de l'icône et son info-bulle disent
+toujours ce que tient le démon (un compte, jamais une liste), et un clic gauche ouvre la page
+d'accueil. Plus de documents, de Rescan, de sous-menu Daemon ni de Quit dans la pastille :
+`test_the_tray_menu_offers_only_restart_daemon`.
+
+**La page d'accueil (`/`, ouverte d'un clic gauche sur la pastille) porte tous les autres
+contrôles** : par document Open, Send to session, New session, Unmanage, Delete file ; les
 dossiers suivis (ajout avec suggestions, retrait), les dossiers exclus (mêmes suggestions) et
 Rescan ; « Cleanup files » dans l'en-tête de chaque groupe ; pour le démon Restart et Stop, demandés à systemd (`service.control`, `--no-block`, refusés si le
 démon n'a pas été lancé par systemd). **Start n'y est pas, et ne peut pas y être** : un démon
-arrêté ne sert plus de page où cliquer ; il reste dans la pastille. La page passe par la même
-API que la pastille, avec la même garde (`X-Annotate`, origine locale).
+arrêté ne sert plus de page où cliquer ; c'est le « Restart daemon » de la pastille qui le démarre.
+Toute requête de la page qui modifie porte la garde du démon (`X-Annotate`, origine locale).
 **Attach to session… / Detach** (2026-10-08) corrigent la session d'un document : un sélecteur
 filtrable liste les conversations reprenables de la machine (`claude.sessions`, ouvertes
 d'abord, au plus `SESSION_LIMIT` = 50), et `registry.attach` refuse en 400 un id que
@@ -157,7 +165,7 @@ sans document listé (404) ou d'id mal formé (400). Un `terminal.TerminalError`
 sa raison par `_route`, pour cette route comme pour la reprise d'une arrivée de la synchro, qui passe
 elle aussi par l'ouvreur du `Sender` depuis la 0.9.1 (`test_resuming_an_arrival_opens_its_tab_through_the_daemons_opener`).
 
-**La pastille et la page d'accueil classent les documents par session** : le titre de la
+**La page d'accueil classe les documents par session** : le titre de la
 session (son `/rename`, sinon celui que Claude Code a généré, lus dans le transcript, de façon
 incrémentale) et son dossier ; les documents sans session connue viennent en dernier.
 **La page d'accueil range en outre les sessions par dépôt** (2026-10-09) : le dépôt git qui
@@ -356,6 +364,7 @@ commit, les descriptions de MR/PR et les commentaires de code : ni `Co-Authored-
 | un message vide (blancs compris), de plus de `MESSAGE_MAX` = 20 000 caractères, qui n'est pas une chaîne ou porte un NUL est refusé en 400 avec la raison ; sans `X-Annotate` ou d'un `Origin` étranger, en 403 | `test_an_empty_too_long_or_non_text_page_message_is_refused`, `test_a_page_message_needs_the_client_header_a_local_origin_and_a_real_text`, mutations `message-empty-accepted`, `message-too-long-accepted`, `control-unguarded` |
 | une attente dont le client est parti ne reçoit jamais un message ; une session ouverte sur un protocole non vérifié ne reçoit rien et l'erreur le dit ; jamais d'onglet pour une session ouverte | `test_a_page_message_never_reaches_a_waiter_whose_client_left`, `test_a_page_message_to_a_session_on_an_unchecked_protocol_gets_nothing_and_no_tab`, mutations `listener-dead`, `inbox-unchecked-protocol`, `message-tab-for-open-session` |
 | dans un vrai navigateur : `docpin:ready` arrive une fois, `window.docpin.send` existe alors ; un clic remet le texte exact à une attente et la promesse se résout avec `message` ; un refus la rejette avec la raison ; hors de docpin, pas de `window.docpin` | `tests/browser/message_check.mjs`, `test_a_page_hands_a_text_to_its_session_in_a_real_browser`, mutations `message-no-ready`, `message-js-alters-text`, `message-js-resolves-failure` |
+| le menu de la pastille ne propose que « Restart daemon » (`systemctl --user restart`) ; son script n'appelle aucune route par document ni le rescan, seulement `GET /api/docs` pour la couleur et l'info-bulle | `test_the_tray_menu_offers_only_restart_daemon` |
 | `/docs/<id>/files/` ne sert rien hors du dossier du document | `test_relative_files_are_served_and_nothing_outside_the_folder` |
 | aucune valeur de déploiement en dur (home, distribution, IP, port hors `config.DEFAULT_PORT`) | `test_no_deployment_value_is_written_in_the_code`, avec son témoin |
 

@@ -105,6 +105,32 @@ def test_no_function_returns_an_array_wrapped_in_a_comma():
     assert not code, f"use `return $x`, callers wrap in @( ): {code}"
 
 
+def _code(script: str) -> str:
+    """tray.ps1 without its comments, which may name what the code no longer does."""
+    script = re.sub(r"<#.*?#>", "", script, flags=re.S)
+    return "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+
+
+def test_the_tray_menu_offers_only_restart_daemon():
+    """Decision of 2026-12-09: the menu listed every tracked document, and the
+    list grew too long too fast. It holds one entry; the index page, a left
+    click away, holds every other control."""
+    code = _code(TRAY_PS1.read_text())
+    assert "$RestartLabel = 'Restart daemon'" in code
+    # One menu item, and it is the restart: no document, no submenu, no Quit.
+    assert re.findall(r"System\.Windows\.Forms\.ToolStrip\w*", code) == [
+        "System.Windows.Forms.ToolStripMenuItem"]
+    assert re.findall(r"New-Object System\.Windows\.Forms\.ToolStripMenuItem (\S+)", code) == [
+        "$RestartLabel"]
+    assert code.count(".Items.Add(") == 1 and "DropDownItems" not in code
+    assert "Invoke-Daemon -Verb 'restart'" in code
+    assert "Application]::Exit" not in code
+    # The only route left is the read that colours the icon.
+    assert "'/api/docs'" in code
+    for route in ("/api/docs/", "/send", "/new-session", "'DELETE'", "/api/scan", "'POST'"):
+        assert route not in code, route
+
+
 def test_control_asks_systemd_without_waiting_and_only_under_systemd(monkeypatch):
     from annotate import service as svc
     launched = []

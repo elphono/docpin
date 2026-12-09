@@ -2,9 +2,16 @@
     annotate tray icon: Windows PowerShell 5.1, WinForms NotifyIcon.
 
     Derived from remarkable-sync's rmpapier/windows/plateau.ps1, reduced to
-    what this tool needs: one icon whose colour says what the daemon holds,
-    one context menu built from the daemon's /api/docs when it opens, and
-    start/stop/restart of the systemd unit through wsl.exe.
+    what this tool needs: one icon whose colour and tooltip say what the
+    daemon holds (a count, from /api/docs), a left click that opens the index
+    page, and a context menu of ONE entry, "Restart daemon", which runs
+    `systemctl --user restart <unit>` through wsl.exe (a restart also starts a
+    stopped unit: it is the start gesture too).
+
+    The menu lists no document (decision of 2026-12-09: the list grew too
+    long, too fast). Every per-document control, the folders and the rescan
+    live on the index page, a left click away. A test of the repository checks
+    that the menu offers nothing else.
 
     IT TALKS TO THE DAEMON OVER HTTP ONLY (WSL2 relays the loopback). The single
     exception is the daemon control, which has to reach systemd inside WSL.
@@ -17,8 +24,9 @@
     page of the machine: one em dash in a comment was enough to break the
     parsing of plateau.ps1 (measured 2026-09-17). A test checks it.
 
-    -Once prints what the menu would list, then exits: the one thing a
-    session without a screen can prove of this script.
+    -Once prints the daemon address, the icon state and the menu entry, then
+    exits (1 when the daemon is unreachable): the one thing a session without
+    a screen can prove of this script.
 #>
 param(
     [Parameter(Mandatory = $true)][int]$Port,
@@ -30,8 +38,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-# Windows PowerShell writes stdout in the OEM code page; document titles are
-# accented. Measured in remarkable-sync: without this, -Once was undecodable.
+# Windows PowerShell writes stdout in the OEM code page; a refusal of the
+# daemon may carry any character. Measured in remarkable-sync: without this,
+# -Once was undecodable.
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 # Only the loopback is ever called: no system proxy may intercept it.
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
@@ -42,6 +51,8 @@ $ErrorActionPreference = 'Stop'
 $BaseUrl = "http://127.0.0.1:$Port"
 $ApiHeaders = @{ 'X-Annotate' = 'tray' }
 $RefreshMs = 10000
+# The one entry of the menu, printed as is by -Once.
+$RestartLabel = 'Restart daemon'
 
 function Invoke-Api {
     <# Calls the daemon. Returns @{ Ok; Data; Error } and never throws:
@@ -63,42 +74,14 @@ function Invoke-Api {
 }
 
 function Get-Docs {
-    <# Always returns @{ Ok; Docs (array, maybe empty); Sessions (array); Error }. #>
+    <# Always returns @{ Ok; Docs (array, maybe empty); Error }. #>
     $r = Invoke-Api -Method 'GET' -Path '/api/docs'
-    if (-not $r.Ok) { return @{ Ok = $false; Docs = @(); Sessions = @(); Error = $r.Error } }
+    if (-not $r.Ok) { return @{ Ok = $false; Docs = @(); Error = $r.Error } }
     $docs = @()
     if ($r.Data.PSObject.Properties.Name -contains 'docs' -and $r.Data.docs) {
         $docs = @($r.Data.docs)
     }
-    $sessions = @()
-    if ($r.Data.PSObject.Properties.Name -contains 'sessions' -and $r.Data.sessions) {
-        $sessions = @($r.Data.sessions)
-    }
-    return @{ Ok = $true; Docs = $docs; Sessions = $sessions; Error = '' }
-}
-
-function Get-Groups {
-    <# The documents grouped by the session that produced them, in the order
-       the daemon gives (most recent session first). Each group is
-       @{ Label; Docs }. A daemon too old to send `sessions` gives one group. #>
-    param($State)
-    $byId = @{}
-    foreach ($d in @($State.Docs)) { $byId[[string]$d.id] = $d }
-    $groups = @()
-    foreach ($s in @($State.Sessions)) {
-        $docs = @(@($s.docs) | Where-Object { $byId.ContainsKey([string]$_) } |
-                ForEach-Object { $byId[[string]$_] })
-        $label = [string]$s.label
-        if ($label.Length -gt 70) { $label = $label.Substring(0, 67) + '...' }
-        $groups += , @{ Label = $label; Docs = $docs }
-    }
-    if ($groups.Count -eq 0 -and @($State.Docs).Count -gt 0) {
-        $groups += , @{ Label = 'documents'; Docs = @($State.Docs) }
-    }
-    # NOT `return , $groups`: the callers wrap the call in @( ), and the comma
-    # would make them see ONE group holding all the others (measured
-    # 2026-10-05: every title on one line, every document under it).
-    return $groups
+    return @{ Ok = $true; Docs = $docs; Error = '' }
 }
 
 function Get-Summary {
@@ -115,30 +98,16 @@ function Get-Summary {
     return @{ Kind = 'idle'; Text = "annotate: $count document(s)" }
 }
 
-function Format-DocLine {
-    param($Doc)
-    $title = [string]$Doc.title
-    if (-not $title) { $title = [string]$Doc.path }
-    if ($title.Length -gt 48) { $title = $title.Substring(0, 45) + '...' }
-    $state = [string]$Doc.status
-    if ($Doc.listening) { $state = "$state, session listening" }
-    return "$title  [$state, $($Doc.pending)/$($Doc.annotations) to send]"
-}
-
 if ($Once) {
     $state = Get-Docs
     if (-not $state.Ok) {
         Write-Output "daemon unreachable at $BaseUrl : $($state.Error)"
         exit 1
     }
-    Write-Output ("daemon at $BaseUrl, " + @($state.Docs).Count + ' document(s); icon: ' +
-        (Get-Summary $state).Kind)
-    foreach ($group in @(Get-Groups $state)) {
-        Write-Output ("  " + $group.Label)
-        foreach ($doc in @($group.Docs)) {
-            Write-Output ("    " + $doc.id + "  " + (Format-DocLine $doc))
-        }
-    }
+    $summary = Get-Summary $state
+    Write-Output "daemon at $BaseUrl"
+    Write-Output ('icon: ' + $summary.Kind + ' (' + $summary.Text + ')')
+    Write-Output ('menu: ' + $RestartLabel)
     exit 0
 }
 
@@ -207,41 +176,6 @@ function Update-Icon {
     $tip = $summary.Text
     if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
     $notify.Text = $tip
-    return $state
-}
-
-function Invoke-DocAction {
-    param([string]$Id, [string]$Action, [string]$Title)
-    switch ($Action) {
-        'open' { Start-Process ($BaseUrl + '/docs/' + $Id); return }
-        'send' { $r = Invoke-Api -Method 'POST' -Path "/api/docs/$Id/send" }
-        'new-session' { $r = Invoke-Api -Method 'POST' -Path "/api/docs/$Id/new-session" }
-        'forget' {
-            $ok = [System.Windows.Forms.MessageBox]::Show(
-                "Stop tracking this document? Its notes are discarded, the file stays.`n`n$Title",
-                'annotate', 'YesNo', 'Question')
-            if ($ok -ne 'Yes') { return }
-            $r = Invoke-Api -Method 'DELETE' -Path "/api/docs/$Id"
-        }
-        'delete' {
-            $ok = [System.Windows.Forms.MessageBox]::Show(
-                "DELETE the file from the disk, and stop tracking it?`n`n$Title",
-                'annotate', 'YesNo', 'Warning')
-            if ($ok -ne 'Yes') { return }
-            $r = Invoke-Api -Method 'DELETE' -Path "/api/docs/$Id`?delete=1"
-        }
-    }
-    if ($r.Ok) {
-        if ($Action -eq 'send' -or $Action -eq 'new-session') {
-            if ([string]$r.Data.target -eq 'session') {
-                Show-Done "$($r.Data.count) note(s) delivered to the open session."
-            }
-            else { Show-Done "$($r.Data.count) note(s) opened in a terminal tab." }
-        }
-        else { Show-Done 'Done.' }
-    }
-    else { Show-Failure "annotate: $Action failed" $r.Error }
-    [void](Update-Icon)
 }
 
 function Invoke-Daemon {
@@ -273,87 +207,14 @@ function Invoke-Daemon {
     if ($proc.ExitCode -eq 0) { Show-Done "daemon: $Verb accepted by systemd." }
     else { Show-Failure 'annotate' "systemctl --user $Verb $Unit exited $($proc.ExitCode):`n$said" }
     Start-Sleep -Milliseconds 800
-    [void](Update-Icon)
+    Update-Icon
 }
 
-function Add-Item {
-    param($Parent, [string]$Text, [scriptblock]$OnClick)
-    $item = New-Object System.Windows.Forms.ToolStripMenuItem $Text
-    if ($OnClick) { $item.add_Click($OnClick) }
-    [void]$Parent.Items.Add($item)
-    return $item
-}
-
-function Add-DocItem {
-    <# One menu entry bound to a document. The id and the action travel in
-       .Tag: a closure over a loop variable would see its LAST value. #>
-    param($Parent, [string]$Text, [string]$Id, [string]$Action, [string]$Title)
-    $item = New-Object System.Windows.Forms.ToolStripMenuItem $Text
-    $item.Tag = @{ Id = $Id; Action = $Action; Title = $Title }
-    $item.add_Click({ param($sender, $e)
-            $t = $sender.Tag
-            Invoke-DocAction -Id $t.Id -Action $t.Action -Title $t.Title })
-    [void]$Parent.DropDownItems.Add($item)
-}
-
-function Build-Menu {
-    $menu.Items.Clear()
-    $state = Update-Icon
-    if (-not $state.Ok) {
-        [void](Add-Item $menu "Daemon unreachable at $BaseUrl (see Daemon > start)" $null)
-    }
-    elseif (@($state.Docs).Count -eq 0) {
-        [void](Add-Item $menu 'No document registered' $null)
-    }
-    $first = $true
-    foreach ($group in @(Get-Groups $state)) {
-        if (-not $first) { [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) }
-        $first = $false
-        # A label, not a disabled item: a header reads as a title, not as a
-        # greyed action that refuses to work.
-        $header = New-Object System.Windows.Forms.ToolStripLabel $group.Label
-        $header.Font = New-Object System.Drawing.Font($menu.Font, [System.Drawing.FontStyle]::Bold)
-        [void]$menu.Items.Add($header)
-        foreach ($doc in @($group.Docs)) {
-            $title = [string]$doc.title
-            $entry = New-Object System.Windows.Forms.ToolStripMenuItem ('   ' + (Format-DocLine $doc))
-            Add-DocItem $entry 'Open' $doc.id 'open' $title
-            Add-DocItem $entry 'Send to session' $doc.id 'send' $title
-            Add-DocItem $entry 'New session' $doc.id 'new-session' $title
-            [void]$entry.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-            Add-DocItem $entry 'Unmanage' $doc.id 'forget' $title
-            Add-DocItem $entry 'Delete file...' $doc.id 'delete' $title
-            [void]$menu.Items.Add($entry)
-        }
-    }
-    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-    # The folders themselves are chosen on the index page (left click): the
-    # icon only offers the rescan, with the page's default window.
-    [void](Add-Item $menu 'Rescan folders (last 7 days)' {
-            $r = Invoke-Api -Method 'POST' -Path '/api/scan'
-            if (-not $r.Ok) { Show-Failure 'annotate: rescan failed' $r.Error }
-            elseif ($r.Data.started) { Show-Done 'Rescan started: new documents appear in the menu within a minute.' }
-            else { Show-Done 'A rescan is already running.' }
-        })
-    $daemon = New-Object System.Windows.Forms.ToolStripMenuItem 'Daemon'
-    foreach ($verb in @('start', 'stop', 'restart')) {
-        $item = New-Object System.Windows.Forms.ToolStripMenuItem $verb
-        $item.Tag = $verb
-        $item.add_Click({ param($sender, $e) Invoke-Daemon -Verb ([string]$sender.Tag) })
-        [void]$daemon.DropDownItems.Add($item)
-    }
-    [void]$menu.Items.Add($daemon)
-    [void](Add-Item $menu 'Quit' {
-            $timer.Stop()
-            $notify.Visible = $false
-            $notify.Dispose()
-            [System.Windows.Forms.Application]::Exit()
-        })
-}
-
-# Built when it opens, so it always lists what the daemon holds NOW; the
-# timer only recolours the icon (rebuilding an open menu would close it).
-$menu.add_Opening({ param($sender, $e) Build-Menu })
+# Built once: the menu holds the same entry whatever the daemon holds, and
+# the timer recolours the icon.
+$restart = New-Object System.Windows.Forms.ToolStripMenuItem $RestartLabel
+$restart.add_Click({ Invoke-Daemon -Verb 'restart' })
+[void]$menu.Items.Add($restart)
 $notify.add_MouseClick({ param($sender, $e)
         if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
             Start-Process ($BaseUrl + '/')
@@ -361,8 +222,7 @@ $notify.add_MouseClick({ param($sender, $e)
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = $RefreshMs
-$timer.add_Tick({ [void](Update-Icon) })
-[void](Update-Icon)
-Build-Menu
+$timer.add_Tick({ Update-Icon })
+Update-Icon
 $timer.Start()
 [System.Windows.Forms.Application]::Run()
