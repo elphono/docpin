@@ -18,7 +18,7 @@ def _wait_in_thread(board, doc_id, alive=lambda: True, timeout=5.0, session="s1"
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     for _ in range(200):
-        if board.listening(doc_id):
+        if board.listening(doc_id, session):
             break
         time.sleep(0.01)
     return thread, box
@@ -103,3 +103,47 @@ def test_two_waiters_get_one_delivery_each_oldest_first():
 def test_a_non_positive_timeout_is_refused():
     with pytest.raises(listeners.ListenerError):
         listeners.Board().wait("d1", "s", "/r", lambda: True, 0)
+
+
+def test_a_waiter_of_the_session_that_wrote_the_document_takes_the_notes():
+    """Two sessions wait on one document: the notes go to the one that wrote it
+    last, past the older waiter, which keeps waiting for its own document."""
+    board = listeners.Board()
+    thread_a, box_a = _wait_in_thread(board, "d1", session="session-a", timeout=10)
+    thread_b, box_b = _wait_in_thread(board, "d1", session="session-b", timeout=10)
+    taken = board.deliver("d1", "the notes", "session-b")
+    thread_b.join(5)
+    assert taken is not None and taken.session == "session-b"
+    assert box_b["waiter"] is taken and taken.prompt == "the notes"
+    assert thread_a.is_alive() and board.listening("d1", "session-a")
+    assert board.deliver("d1", "for a", "session-a").session == "session-a"
+    thread_a.join(5)
+    assert box_a["waiter"].prompt == "for a"
+
+
+def test_a_session_waiting_alone_is_not_handed_the_notes_of_another_session():
+    board = listeners.Board()
+    thread, box = _wait_in_thread(board, "d1", session="session-a", timeout=10)
+    assert board.deliver("d1", "the notes", "session-b") is None
+    assert thread.is_alive() and board.listening("d1", "session-a")
+    assert board.deliver("d1", "for a", "session-a") is not None
+    thread.join(5)
+    assert box["waiter"].prompt == "for a"
+
+
+def test_a_waiter_of_unknown_session_takes_the_notes_of_any_session():
+    board = listeners.Board()
+    thread, box = _wait_in_thread(board, "d1", session="", timeout=10)
+    taken = board.deliver("d1", "the notes", "session-b")
+    thread.join(5)
+    assert taken is not None and box["waiter"] is taken
+    assert taken.prompt == "the notes"
+
+
+def test_listening_for_a_session_counts_only_the_waiters_that_may_take_its_notes():
+    board = listeners.Board()
+    thread, _box = _wait_in_thread(board, "d1", session="session-a", timeout=10)
+    assert board.listening("d1") and board.listening("d1", "session-a")
+    assert not board.listening("d1", "session-b")
+    assert board.deliver("d1", "for a", "session-a") is not None
+    thread.join(5)

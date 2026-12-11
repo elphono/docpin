@@ -21,6 +21,12 @@ nobody; delivering to it would mark the notes sent and lose them in silence.
 Each waiter carries an `alive()` probe (the socket is checked for EOF), run
 by `deliver` before choosing it and by `wait` once per `STEP`.
 
+**The notes go to the session that wrote the document last.** A waiter is the
+`annotate wait` of one session, and the document records the session of its
+last write. `deliver` and `listening` take that session: a waiter of ANOTHER
+session is neither handed the notes nor counted, and keeps waiting for its own
+document. A waiter of unknown session (`""`) may take any.
+
 **Taking a waiter is atomic.** `deliver` removes the waiter from the board
 under the lock BEFORE waking it, and `wait` removes itself under the same
 lock only if nothing was delivered: a note can be handed to one waiter at
@@ -50,15 +56,24 @@ class Waiter:
     prompt: str | None = None
 
 
+def _serves(waiter: Waiter, session: str | None) -> bool:
+    """Whether `waiter` may take the notes of a document last written by
+    `session`. Unknown on either side (None or ""), it may: a session that
+    cannot be named is never said to be another session."""
+    return not session or not waiter.session or waiter.session == session
+
+
 class Board:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._waiters: dict[str, list[Waiter]] = {}
 
-    def listening(self, doc_id: str) -> bool:
-        """True if at least one live session waits for this document."""
+    def listening(self, doc_id: str, session: str | None = None) -> bool:
+        """True if at least one live session waits for this document. With a
+        `session`, only a waiter that may take its notes counts (`_serves`)."""
         with self._lock:
-            return any(w.alive() for w in self._waiters.get(doc_id, []))
+            return any(w.alive() for w in self._waiters.get(doc_id, [])
+                       if _serves(w, session))
 
     def wait(self, doc_id: str, session: str, cwd: str,
              alive: Callable[[], bool], timeout: float) -> Waiter | None:
@@ -79,12 +94,17 @@ class Board:
             self._drop(waiter)
             return None
 
-    def deliver(self, doc_id: str, prompt: str) -> Waiter | None:
-        """Hand `prompt` to the oldest live waiter of `doc_id`; None if none."""
+    def deliver(self, doc_id: str, prompt: str, session: str = "") -> Waiter | None:
+        """Hand `prompt` to the oldest live waiter of `doc_id` that may take the
+        notes of `session` (the session that wrote the document last; "" when
+        unknown); None if none. A live waiter that may not stays queued; a dead
+        one is dropped."""
         with self._lock:
             for waiter in list(self._waiters.get(doc_id, [])):
-                self._drop(waiter)
-                if waiter.alive():
+                if not waiter.alive():
+                    self._drop(waiter)
+                elif _serves(waiter, session):
+                    self._drop(waiter)
                     waiter.prompt = prompt
                     waiter.event.set()
                     return waiter

@@ -2,7 +2,7 @@
 
     dispatch(id)
       ├─ prompt.build(unsent notes)
-      ├─ an open session listens (annotate wait)?
+      ├─ the session that wrote it last listens (annotate wait)?
       │     yes ─► Board.deliver: the notes land in THAT conversation
       │     no  ─► terminal.open_session: a Windows Terminal tab resumes the
       │            producing session (or opens a new one), with the notes
@@ -147,7 +147,7 @@ class Sender:
                                 f"the document to add one")
         if not fresh:
             text = self._build(entry, items, fresh=False)
-            waiter = self.board.deliver(doc_id, text)
+            waiter = self.board.deliver(doc_id, text, entry.get("session_id", ""))
             if waiter is not None:
                 self._settle(doc_id, items, target="session",
                              session_id=waiter.session or entry.get("session_id", ""),
@@ -239,7 +239,8 @@ class Sender:
 
     def _hand_message(self, doc_id: str, entry: dict[str, Any], text: str) -> dict[str, Any]:
         found: dict[str, Any] = {"doc_id": doc_id, "kind": "message"}
-        waiter = self.board.deliver(doc_id, prompt.build_message(entry, text))
+        waiter = self.board.deliver(doc_id, prompt.build_message(entry, text),
+                                    entry.get("session_id", ""))
         if waiter is not None:
             log.info("a page message of %s delivered to the open session %s", doc_id,
                      waiter.session or "(unknown id)")

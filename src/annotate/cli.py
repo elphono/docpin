@@ -34,6 +34,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import (__version__, browser, claude, cleanup, client, config, folders, prompt,
                registry, scanner, server, service, tray)
@@ -61,9 +62,14 @@ def cmd_register(args: argparse.Namespace, cfg: config.Config) -> int:
     return 0
 
 
-def _listening(cfg: config.Config, doc_id: str) -> bool:
+def _listening(cfg: config.Config, doc_id: str, session: str = "") -> bool:
+    """Whether a session waits for the notes of `doc_id`. With `session`, only
+    one that may take them: the session that wrote the document last."""
+    path = f"/api/docs/{doc_id}"
+    if session:
+        path += f"?session={quote(session, safe='')}"
     try:
-        data = client.call(cfg.port, "GET", f"/api/docs/{doc_id}", timeout=3)
+        data = client.call(cfg.port, "GET", path, timeout=3)
     except client.ClientError:
         return False
     return bool(data.get("listening"))
@@ -88,7 +94,8 @@ def hook_output(cfg: config.Config, entry: dict[str, object]) -> dict[str, objec
     silences this answer for the session that talks to the user. It reports
     the address and the command instead, for that session to start."""
     doc_id = str(entry["id"])
-    if _listening(cfg, doc_id):
+    # Silenced only by a session that may take the notes: the one that wrote it last.
+    if _listening(cfg, doc_id, str(entry.get("session_id") or "")):
         return {}
     if os.environ.get(SUBAGENT_VARIABLE):
         context = (

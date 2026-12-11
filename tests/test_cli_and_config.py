@@ -108,9 +108,9 @@ def test_a_daemon_systemd_did_not_start_refuses_the_refresh_quietly(daemon, tmp_
     assert capsys.readouterr() == ("", "")
 
 
-def _listening(doc_id):
+def _listening(doc_id, session=""):
     for _ in range(300):
-        if registry.summary() and cli._listening(config.load_config(), doc_id):
+        if registry.summary() and cli._listening(config.load_config(), doc_id, session):
             return True
         threading.Event().wait(0.01)
     return False
@@ -131,7 +131,7 @@ def test_send_and_status_go_through_the_daemon(daemon, make_doc, capsys):
 def test_wait_prints_the_notes_and_exits_when_they_are_sent(daemon, make_doc, capsys,
                                                              monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "live-session-1")
-    doc_id = registry.register(make_doc("<p>x</p>"), session="s0")["id"]
+    doc_id = registry.register(make_doc("<p>x</p>"), session="live-session-1")["id"]
     box: dict[str, int] = {}
     # daemon: if the notes never come, the failing test must not hang the suite
     waiting = threading.Thread(target=lambda: box.update(code=cli.main(["wait", doc_id])),
@@ -198,6 +198,33 @@ def test_register_for_the_hook_tells_the_session_to_wait_unless_one_listens(
     assert json.loads(capsys.readouterr().out) == {}
     daemon.sender.board.deliver(doc_id, "release")
     waiter.join(5)
+
+
+def test_a_document_rewritten_by_another_session_asks_that_session_to_wait(
+        daemon, make_doc, capsys):
+    """Session A waits; session B writes the document. B is told to start its
+    own wait, not silenced by A's; once B waits, the hook is quiet."""
+    path = make_doc("<p>x</p>")
+    doc_id = registry.register(path, session="session-a")["id"]
+    box: dict[str, object] = {}
+    waiting_a = threading.Thread(target=lambda: box.update(a=daemon.sender.board.wait(
+        doc_id, "session-a", "/", lambda: True, 10)), daemon=True)
+    waiting_a.start()
+    assert _listening(doc_id, "session-a")
+    assert cli.main(["register", str(path), "--session", "session-b", "--hook"]) == 0
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert f"annotate wait {doc_id}`" in context
+    waiting_b = threading.Thread(target=lambda: box.update(b=daemon.sender.board.wait(
+        doc_id, "session-b", "/", lambda: True, 10)), daemon=True)
+    waiting_b.start()
+    assert _listening(doc_id, "session-b")
+    assert cli.main(["register", str(path), "--hook"]) == 0
+    assert json.loads(capsys.readouterr().out) == {}
+    daemon.sender.board.deliver(doc_id, "release-b", "session-b")
+    waiting_b.join(5)
+    daemon.sender.board.deliver(doc_id, "release-a", "session-a")
+    waiting_a.join(5)
+    assert box["b"].prompt == "release-b" and box["a"].prompt == "release-a"
 
 
 def test_open_prefers_wslview_then_cmd_then_explorer(monkeypatch):

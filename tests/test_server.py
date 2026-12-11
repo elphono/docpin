@@ -149,7 +149,7 @@ def _hold(daemon, doc_id, body=None):
 
 
 def test_a_held_wait_receives_the_notes_and_no_tab_opens(daemon, make_doc):
-    doc_id = registry.register(make_doc("<p>Hello</p>"), session="s0")["id"]
+    doc_id = registry.register(make_doc("<p>Hello</p>"), session="abc-123")["id"]
     assert daemon.request("GET", f"/api/docs/{doc_id}")[1]["listening"] is False
     thread, box = _hold(daemon, doc_id)
     assert daemon.request("GET", "/api/docs")[1]["docs"][0]["listening"] is True
@@ -162,6 +162,25 @@ def test_a_held_wait_receives_the_notes_and_no_tab_opens(daemon, make_doc):
     assert answer_status == 200 and "make it red" in answer["prompt"]
     assert daemon.opener.calls == []
     assert registry.get(doc_id)["cwd"] == "/tmp"
+
+
+def test_a_listening_answer_for_a_session_counts_only_the_waiters_that_may_take_its_notes(
+        daemon, make_doc):
+    """`?session=` answers for that session only, as the hook asks it. The plain
+    answer, and `protected` (what a batch respects), still count a waiter of any
+    session."""
+    doc_id = registry.register(make_doc("<p>Hello</p>"), session="session-a")["id"]
+    thread, box = _hold(daemon, doc_id, {"session": "session-a", "cwd": "/tmp"})
+    assert daemon.request("GET", f"/api/docs/{doc_id}")[1]["listening"] is True
+    own = daemon.request("GET", f"/api/docs/{doc_id}?session=session-a")[1]
+    assert own["listening"] is True
+    other = daemon.request("GET", f"/api/docs/{doc_id}?session=session-b")[1]
+    assert other["listening"] is False
+    assert other["protected"] == "a session listens for its notes"
+    daemon.srv.sender.board.deliver(doc_id, "release", "session-a")
+    thread.join(10)
+    answer_status, answer = box["answer"]
+    assert answer_status == 200 and answer["prompt"] == "release"
 
 
 def test_a_wait_answers_nothing_when_its_hold_expires(daemon, make_doc):
@@ -817,7 +836,7 @@ def test_an_arrival_whose_tab_cannot_open_is_an_http_error_with_its_reason(daemo
 
 
 def test_a_page_message_through_the_daemon_reaches_the_held_wait(daemon, make_doc):
-    doc_id = registry.register(make_doc("<p>Hello</p>"), session="s0")["id"]
+    doc_id = registry.register(make_doc("<p>Hello</p>"), session="abc-123")["id"]
     thread, box = _hold(daemon, doc_id)
     status, body = daemon.request("POST", f"/api/docs/{doc_id}/message",
                                   {"text": "done task-3"})

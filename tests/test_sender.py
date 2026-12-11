@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -41,8 +42,9 @@ def send(opener):
     return sender.Sender(Config(), opener=opener)
 
 
-def listen(board, doc_id, session="sess-live", cwd="/"):
-    """A session running `annotate wait`: returns (thread, box)."""
+def listen(board, doc_id, session="sess-1", cwd="/"):
+    """A session running `annotate wait` on the document: returns (thread, box).
+    By default it is the session that wrote the fixture's document."""
     box: dict[str, object] = {}
 
     def run():
@@ -51,7 +53,7 @@ def listen(board, doc_id, session="sess-live", cwd="/"):
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     for _ in range(200):
-        if board.listening(doc_id):
+        if board.listening(doc_id, session):
             break
         time.sleep(0.01)
     return thread, box
@@ -68,7 +70,7 @@ def test_an_open_session_receives_only_the_unsent_notes(doc, send, opener):
     registry.mark_sent(doc, ["n1"], "T0")
     registry.replace_annotations(doc, [note("n1", "already handled"),
                                        note("n2", "shorten this")])
-    thread, box = listen(send.board, doc, session="sess-live", cwd="/tmp")
+    thread, box = listen(send.board, doc, session="sess-1", cwd="/tmp")
     result = send.dispatch(doc)
     thread.join(5)
     assert result["target"] == "session" and result["count"] == 1
@@ -77,7 +79,7 @@ def test_an_open_session_receives_only_the_unsent_notes(doc, send, opener):
     assert opener.calls == []                       # no tab when a session listens
     entry = registry.get(doc)
     assert (entry["status"], entry["delivered_to"]) == ("delivered", "session")
-    assert entry["session_id"] == "sess-live" and entry["cwd"] == "/tmp"
+    assert entry["session_id"] == "sess-1" and entry["cwd"] == "/tmp"
     assert registry.pending(registry.list_annotations(doc)) == []
 
 
@@ -155,9 +157,9 @@ def test_a_double_click_hands_the_notes_over_once(doc, opener):
     """Two sends racing on one listener: the second must find nothing left,
     not open a tab with the very notes the open session just received."""
     class SlowBoard(listeners.Board):
-        def deliver(self, doc_id, prompt):
+        def deliver(self, doc_id, prompt, session=""):
             time.sleep(0.3)
-            return super().deliver(doc_id, prompt)
+            return super().deliver(doc_id, prompt, session)
 
     send = sender.Sender(Config(), board=SlowBoard(), opener=opener)
     registry.replace_annotations(doc, [note("n1", "once only")])
@@ -196,11 +198,11 @@ PAGE_TEXT = 'done task-3\n  task-5: "blocked" <b>é</b> $HOME `x`\n'
 
 
 def test_a_page_message_reaches_the_waiting_session_word_for_word(doc, send, opener):
-    thread, box = listen(send.board, doc, session="sess-live")
+    thread, box = listen(send.board, doc, session="sess-1")
     result = send.message(doc, PAGE_TEXT)
     thread.join(5)
     assert result == {"doc_id": doc, "kind": "message", "target": "session",
-                      "session": "sess-live"}
+                      "session": "sess-1"}
     text = box["waiter"].prompt  # type: ignore[union-attr]
     entry = registry.get(doc)
     assert f'Document: "{entry["title"]}"' in text and f"Path: {entry['path']}" in text
@@ -212,7 +214,7 @@ def test_a_page_message_reaches_the_waiting_session_word_for_word(doc, send, ope
     assert "edit the file in place" not in text and "note(s) from the user" not in text
     assert opener.calls == []
     assert sender.describe(result) == \
-        "The message delivered to the open session sess-live: it answers there."
+        "The message delivered to the open session sess-1: it answers there."
 
 
 def test_a_page_message_leaves_the_notes_and_resend_alone(doc, send, opener):
@@ -235,9 +237,9 @@ def test_a_page_message_leaves_the_notes_and_resend_alone(doc, send, opener):
 
 def test_a_double_click_hands_a_page_message_over_once(doc, opener):
     class SlowBoard(listeners.Board):
-        def deliver(self, doc_id, prompt):
+        def deliver(self, doc_id, prompt, session=""):
             time.sleep(0.3)
-            return super().deliver(doc_id, prompt)
+            return super().deliver(doc_id, prompt, session)
 
     now = [100.0]
     send = sender.Sender(Config(), board=SlowBoard(), opener=opener, clock=lambda: now[0])
@@ -314,3 +316,59 @@ def test_an_empty_too_long_or_non_text_page_message_is_refused(doc, send, opener
     send.message(doc, "x" * sender.MESSAGE_MAX)          # the longest one goes
     thread.join(5)
     assert box["waiter"].prompt.count("x" * sender.MESSAGE_MAX) == 1  # type: ignore[union-attr]
+
+
+# -- the session that wrote the document last ----------------------------------
+
+def rewrite_by(doc_id, session):
+    """The document written again by `session`, as the hook registers it."""
+    registry.register(Path(registry.get(doc_id)["path"]), session=session)
+
+
+def test_a_document_last_written_by_another_session_is_not_handed_to_its_waiter(
+        doc, send, opener):
+    """Session 1 waits, then session 2 rewrites the document: the notes open in
+    session 2, and session 1 keeps waiting for its own document."""
+    rewrite_by(doc, "sess-2")
+    transcript(claude.projects_dir(), "sess-2")
+    registry.replace_annotations(doc, [note("n1", "for session two")])
+    thread, box = listen(send.board, doc, session="sess-1")
+    result = send.dispatch(doc)
+    assert (result["target"], result["session"]) == ("terminal", "sess-2")
+    assert opener.calls[0]["resume"] == "sess-2"
+    assert "for session two" in opener.calls[0]["prompt"]
+    assert thread.is_alive() and send.board.listening(doc, "sess-1")
+    assert send.board.deliver(doc, "release", "sess-1") is not None
+    thread.join(5)
+    assert box["waiter"].prompt == "release"
+
+
+def test_a_page_message_is_not_handed_to_the_waiter_of_another_session(
+        doc, send, opener):
+    rewrite_by(doc, "sess-2")
+    transcript(claude.projects_dir(), "sess-2")
+    thread, box = listen(send.board, doc, session="sess-1")
+    result = send.message(doc, PAGE_TEXT)
+    assert (result["target"], result["session"]) == ("terminal", "sess-2")
+    assert opener.calls[0]["resume"] == "sess-2"
+    assert PAGE_TEXT in opener.calls[0]["prompt"]
+    assert thread.is_alive() and send.board.listening(doc, "sess-1")
+    assert send.board.deliver(doc, "release", "sess-1") is not None
+    thread.join(5)
+    assert box["waiter"].prompt == "release"
+
+
+def test_with_two_waiters_the_notes_go_to_the_session_that_wrote_the_document_last(
+        doc, send, opener):
+    rewrite_by(doc, "sess-2")
+    registry.replace_annotations(doc, [note("n1", "for session two")])
+    older, box_older = listen(send.board, doc, session="sess-1")
+    newer, box_newer = listen(send.board, doc, session="sess-2")
+    result = send.dispatch(doc)
+    newer.join(5)
+    assert (result["target"], result["session"]) == ("session", "sess-2")
+    assert "for session two" in box_newer["waiter"].prompt
+    assert older.is_alive() and opener.calls == []
+    assert send.board.deliver(doc, "release", "sess-1") is not None
+    older.join(5)
+    assert box_older["waiter"].prompt == "release"

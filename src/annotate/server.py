@@ -11,7 +11,8 @@
                                              changed since the daemon started;
                                              `version`: the docpin it runs;
                                              `protected`: why a batch leaves a document
-    GET    /api/docs/<id>                    one entry
+    GET    /api/docs/<id>[?session=<id>]   one entry; with a session, `listening`
+                                             is that session's (the hook asks so)
     GET    /api/docs/<id>/annotations        the annotations
     PUT    /api/docs/<id>/annotations        replace them (status -> annotated)
     POST   /api/docs/<id>/send               hand unsent notes to a session
@@ -514,11 +515,16 @@ class Handler(BaseHTTPRequestHandler):
         page = htmldoc.inject_overlay(self._read_document(path), entry["id"])
         self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
 
-    def _with_live(self, item: dict[str, Any]) -> dict[str, Any]:
-        live = {**item, "listening": self.server.sender.board.listening(item["id"])}
+    def _with_live(self, item: dict[str, Any], session: str = "") -> dict[str, Any]:
+        board = self.server.sender.board
+        live = {**item, "listening": board.listening(item["id"])}
         # Why a batch (rescan, excluded folder, Cleanup files) leaves it listed:
-        # the page counts with this, it keeps no copy of the rule.
+        # the page counts with this, it keeps no copy of the rule. A waiter of
+        # any session protects the document, whichever session it is.
         live["protected"] = registry.protection(live)
+        if session:
+            # The hook asks for one session: a waiter of another one does not count.
+            live["listening"] = board.listening(item["id"], session)
         return live
 
     def _client_alive(self) -> bool:
@@ -568,7 +574,8 @@ class Handler(BaseHTTPRequestHandler):
                 items = [d for d in registry.summary() if d["id"] == doc_id]
                 if not items:
                     raise registry.UnknownDocument(f"no document {doc_id!r}")
-                return self._json(HTTPStatus.OK, self._with_live(items[0]))
+                session = query.get("session", [""])[0]
+                return self._json(HTTPStatus.OK, self._with_live(items[0], session))
             if method == "DELETE":
                 delete = query.get("delete", ["0"])[0] in ("1", "true", "yes")
                 entry = registry.forget(doc_id, delete_file=delete)
