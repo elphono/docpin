@@ -1,13 +1,13 @@
 # docpin
 
 **React to the documents Claude Code writes. Pin a note on any passage, right in your browser — the notes
-flow back to the session that wrote the document, and it fixes it.**
+flow back to the session that last wrote the document, and it fixes it.**
 
 ![How docpin works: a Claude Code session writes a document, the daemon serves it to your browser, and your notes travel back to the same conversation](docs/figures/flow.svg)
 
 A long answer from Claude Code is hard to read in a terminal and awkward to answer. With docpin, the
 session writes a document instead; you read it in your browser, Alt+click the sentence that is wrong,
-type what you want, and click **Send to session**. The session that wrote the document gets your
+type what you want, and click **Send to session**. The session that last wrote the document gets your
 notes, each with the passage it points at, corrects the document, and waits for the next round.
 
 - **Your notes go back to the same conversation**, not to a new one.

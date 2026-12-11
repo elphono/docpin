@@ -61,7 +61,7 @@ def test_overlay_in_a_real_browser(tmp_path, monkeypatch, make_doc):
     # An open session listens, as `annotate wait` would make it.
     box: dict[str, object] = {}
     listener = threading.Thread(target=lambda: box.update(
-        waiter=srv.sender.board.wait(doc_id, "sess-open", "/", lambda: True, 110)),
+        waiter=srv.sender.board.wait(doc_id, "sess-browser", "/", lambda: True, 110)),
         daemon=True)
     listener.start()
     out = Path(os.environ.get("ANNOTATE_BROWSER_OUT", tmp_path))
@@ -479,7 +479,7 @@ def test_a_page_hands_a_text_to_its_session_in_a_real_browser(tmp_path, make_doc
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     box: dict[str, object] = {}
     listener = threading.Thread(target=lambda: box.update(
-        waiter=srv.sender.board.wait(doc_id, "sess-open", "/", lambda: True, 110)),
+        waiter=srv.sender.board.wait(doc_id, "sess-browser", "/", lambda: True, 110)),
         daemon=True)
     listener.start()
     out = Path(os.environ.get("ANNOTATE_BROWSER_OUT", tmp_path))

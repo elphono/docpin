@@ -65,7 +65,7 @@ def start(monkeypatch):
 
 def test_the_notes_reach_the_open_session_that_waits(start, make_doc):
     daemon = start()
-    doc_id = registry.register(make_doc(BODY), session="sess-prod")["id"]
+    doc_id = registry.register(make_doc(BODY), session="sess-open")["id"]
     waiting = subprocess.Popen(
         [sys.executable, "-m", "annotate.cli", "wait", doc_id],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

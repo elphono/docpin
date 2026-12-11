@@ -43,7 +43,7 @@ try {
   await page.locator('#task-3').check();
   await page.locator('#hand-over').click();
   const first = await outcome();
-  if (!first.startsWith('OK The message delivered to the open session sess-open')) {
+  if (!first.startsWith('OK The message delivered to the open session sess-browser')) {
     fail('the first send says: ' + first);
   }
   step('a click hands the text over, and the promise resolves with: ' + first.slice(3));
