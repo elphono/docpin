@@ -370,11 +370,18 @@ def register(path: Path, session: str | None = None,
     the session's answer: `delivered` becomes `answered`, and stays so on
     later writes. Unsent annotations win over both (`annotated`): they are
     still waiting, and any other status would hide them.
+
+    `seen_mtime` is the file's date as this call read it: the daemon's pass
+    compares it with the date it finds, to tell a write the hook did not see
+    (scanner._reattribute).
     """
     path = path.expanduser().resolve()
     if not path.is_file():
         raise RegistryError(f"{path} is not a file")
     try:
+        # Taken before the read: a write landing in between shows up as a
+        # changed date at the daemon's next pass (scanner._reattribute).
+        seen_mtime = path.stat().st_mtime
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise RegistryError(f"cannot read {path}: {exc}") from exc
@@ -392,6 +399,7 @@ def register(path: Path, session: str | None = None,
             "cwd": str(usable_cwd(cwd.expanduser().resolve() if cwd else
                                   entry.get("cwd"), path)),
             "registered_at": now_iso(),
+            "seen_mtime": seen_mtime,
             "sent_at": entry.get("sent_at", ""),
         })
         if pending:

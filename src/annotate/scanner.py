@@ -38,6 +38,14 @@ their `docs/` registered, then were deleted, and left 457 "file missing" rows
 in two weeks. Only a document `registry.protection` would keep if its file
 were there stays: notes waiting to be sent, a session listening, `delivered`.
 Its file written again, it is registered again like any new document.
+
+**A document rewritten outside the hook goes to the session that rewrote it.**
+A session that changes a document another session registered, with Bash (sed,
+python, cp), never reaches the hook. Each pass compares the date it finds with
+the one the registry recorded when it last read the file (`seen_mtime`); a
+different date means a write the registry did not see, and the document goes to
+its writer (`_reattribute`). A date that matches is the hook's own write, and
+is never taken from it.
 """
 from __future__ import annotations
 
@@ -115,11 +123,42 @@ def candidates(items: list[dict[str, Any]], since: float) -> list[tuple[Path, fl
     return list(found.items())
 
 
+def _reattribute(path: Path, mtime: float, entry: dict[str, Any], reason: str) -> None:
+    """A known document whose file the registry did not see written: its last
+    writer is the session that wrote it, if a transcript names the file.
+
+    The registry's own record decides whether the write is news: `seen_mtime`
+    is the file's date when the hook (or a registration) last read it. Equal to
+    the date found now, the write was seen and the session stays. A writer that
+    cannot be found leaves the entry as it is: nothing clears a session here."""
+    if entry.get("seen_mtime") == mtime:
+        return
+    writer = claude.writer_of(path, mtime)
+    if writer is None:
+        return
+    session, cwd = writer
+    try:
+        registry.register(path, session=session,
+                          cwd=Path(cwd) if cwd and Path(cwd).is_dir() else None)
+    except registry.RegistryError as exc:
+        log.warning("%s: %s not reattributed: %s", reason, path, exc)
+        return
+    log.info("%s: %s written outside the hook by session %s (registered under %s)",
+             reason, path, session, entry.get("session_id") or "none")
+
+
 def _register_new(found: list[tuple[Path, float]], reason: str) -> list[str]:
-    known = {entry["path"] for entry in registry.all_docs().values()}
+    """Register the documents the registry does not know yet, and give the
+    known ones written outside the hook to their writer (`_reattribute`).
+    Return the ids of the NEW documents only."""
+    known = {entry["path"]: entry for entry in registry.all_docs().values()}
     added = []
     for path, mtime in sorted(found, key=lambda c: c[1]):
-        if str(path.resolve()) in known or registry.dismissed(path.resolve(), mtime):
+        resolved = str(path.resolve())
+        if resolved in known:
+            _reattribute(path, mtime, known[resolved], reason)
+            continue
+        if registry.dismissed(path.resolve(), mtime):
             continue
         writer = claude.writer_of(path, mtime)
         session, cwd = writer if writer else ("", "")

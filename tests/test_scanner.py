@@ -113,6 +113,71 @@ def test_a_forgotten_document_comes_back_only_if_written_again(ws):
     assert len(scanner.scan_once(now=5000.0)) == 1
 
 
+def test_a_document_rewritten_in_another_session_is_handed_to_that_session(ws):
+    """A session changing a document another session registered, with Bash,
+    never reaches the hook: the pass finds a date the registry did not record,
+    and gives the document to its writer, in that session's group and folder."""
+    scanner.scan_once(now=2000.0)
+    path = write(ws, "repo/docs/shared.html", 2500.0, title="Shared")
+    doc_id = registry.register(path, session="session-a", cwd=ws / "repo")["id"]
+    write(ws, "repo/docs/shared.html", 3500.0, title="Shared")
+    transcript(claude.projects_dir(), "session-b",
+               lines=(tool_call("session-b", iso(3499.0), f"sed -i s/x/y/ {path}",
+                                cwd=str(ws / "repo")),))
+    assert scanner.scan_once(now=4000.0) == []         # reattributed, not new
+    entry = registry.get(doc_id)
+    assert entry["session_id"] == "session-b" and entry["cwd"] == str(ws / "repo")
+    groups = registry.group_by_session(registry.summary(), lambda s: "", ws)
+    assert [g["session_id"] for g in groups] == ["session-b"]
+    assert groups[0]["docs"] == [doc_id]
+
+
+def test_a_document_nobody_names_keeps_the_session_it_has(ws):
+    """The rewrite is found, but the only transcript in the window names another
+    file: there is no writer to hand the document to, and nothing clears the
+    session the registry has."""
+    scanner.scan_once(now=2000.0)
+    path = write(ws, "repo/docs/quiet.html", 2500.0)
+    doc_id = registry.register(path, session="session-a", cwd=ws / "repo")["id"]
+    write(ws, "repo/docs/quiet.html", 3500.0)
+    transcript(claude.projects_dir(), "session-b",
+               lines=(tool_call("session-b", iso(3499.0), "cat other.html",
+                                cwd=str(ws / "repo")),))
+    assert scanner.scan_once(now=4000.0) == []
+    entry = registry.get(doc_id)
+    assert entry["session_id"] == "session-a" and entry["cwd"] == str(ws / "repo")
+
+
+def test_a_document_the_hook_just_wrote_keeps_the_hook_session(ws):
+    """The registry read this write itself: its recorded date is the file's own,
+    so a transcript of another session naming the file, inside the window, does
+    not take it over."""
+    scanner.scan_once(now=2000.0)
+    path = write(ws, "repo/docs/hooked.html", 2500.0)
+    doc_id = registry.register(path, session="hook-session", cwd=ws / "repo")["id"]
+    transcript(claude.projects_dir(), "other-session",
+               lines=(tool_call("other-session", iso(2499.0), f"cp scratch/x.html {path}",
+                                cwd=str(ws / "repo")),))
+    assert scanner.scan_once(now=3000.0) == []
+    assert registry.get(doc_id)["session_id"] == "hook-session"
+
+
+def test_a_document_follows_its_last_writer_across_three_passes(ws):
+    """Rewritten in turn by B, then A, then B, one pass each: every pass hands the
+    document to the session that wrote it last, a session seen before included.
+    What one pass leaves behind does not decide the next."""
+    scanner.scan_once(now=2000.0)
+    path = write(ws, "repo/docs/ping.html", 2500.0)
+    doc_id = registry.register(path, session="session-a", cwd=ws / "repo")["id"]
+    for writer, when in (("session-b", 3500.0), ("session-a", 4500.0), ("session-b", 5500.0)):
+        write(ws, "repo/docs/ping.html", when)
+        transcript(claude.projects_dir(), writer,
+                   lines=(tool_call(writer, iso(when - 1), f"sed -i s/x/{writer}/ {path}",
+                                    cwd=str(ws / "repo")),))
+        assert scanner.scan_once(now=when + 500) == []
+        assert registry.get(doc_id)["session_id"] == writer
+
+
 def test_figures_build_output_and_tool_folders_are_never_documents(ws):
     scanner.scan_once(now=2000.0)
     for relative in ("repo/docs/figures/x/tpl.html", "repo/docs/node_modules/p/i.html",

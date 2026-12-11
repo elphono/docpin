@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -119,6 +120,14 @@ def test_unknown_or_malformed_ids_are_refused():
         registry.get("deadbeef")
     with pytest.raises(registry.UnknownDocument):
         registry.annotations_path("../etc")
+
+
+def test_a_registration_records_the_date_the_file_had_when_it_was_read(make_doc):
+    path = make_doc("<p>x</p>")
+    os.utime(path, (1000.0, 1000.0))
+    assert registry.register(path)["seen_mtime"] == 1000.0
+    os.utime(path, (2000.0, 2000.0))                 # written again, registered again
+    assert registry.register(path)["seen_mtime"] == 2000.0
 
 
 def test_documents_are_grouped_by_session_newest_group_first(make_doc, tmp_path):
