@@ -97,6 +97,21 @@ def transcript_of(session: str) -> Path | None:
     return found[0] if found else None
 
 
+def last_active(session: str) -> float | None:
+    """The date of the session's latest transcript (epoch seconds), whichever project
+    folder it was last written in. None for a malformed id, which a glob character
+    would otherwise match on other files, and for a session with no transcript here."""
+    if not session or not SESSION_ID.match(session):
+        return None
+    stamps: list[float] = []
+    for transcript in projects_dir().glob(f"*/{session}.jsonl"):
+        try:
+            stamps.append(transcript.stat().st_mtime)
+        except OSError:
+            continue
+    return max(stamps) if stamps else None
+
+
 class _Titles:
     """Session titles, read INCREMENTALLY: a live transcript grows by megabytes
     and the tray asks every few seconds; only what was appended is read."""

@@ -606,6 +606,7 @@ class Handler(BaseHTTPRequestHandler):
             for group in groups:
                 group["open"] = group["session_id"] in open_ids
                 group["resumable"] = claude.resumable(group["session_id"])
+                group["last_active"] = claude.last_active(group["session_id"])
             return self._json(HTTPStatus.OK, {"port": self.server.port, "docs": docs,
                                               "sessions": groups, "stale": self.server.stale,
                                               "version": __version__,

@@ -28,11 +28,12 @@ try {
   page.on('dialog', async (d) => { dialogs.push(d.message()); await d.accept(); });
   await page.goto(base + '/');
   await page.waitForSelector('section .doc');
-  await page.waitForFunction(() => document.querySelectorAll('.doc').length === 8);
+  await page.waitForFunction(() => document.querySelectorAll('.doc').length === 10);
 
   const heads = await page.locator('#groups .group h3').allTextContents();
-  if (heads.length !== 4 || !heads.includes('Live session') || !heads.includes('Other session') ||
-      !heads.includes('session s-untitl') || heads[3] !== 'documents without a known session') {
+  if (heads.length !== 5 || !heads.includes('Live session') || !heads.includes('Other session') ||
+      !heads.includes('Gone session') || !heads.includes('session s-untitl') ||
+      heads[4] !== 'documents without a known session') {
     fail('groups: ' + JSON.stringify(heads));
   }
   step('grouped by session, unknown last: ' + JSON.stringify(heads));
@@ -45,7 +46,8 @@ try {
   const repos = (await page.locator('#groups > .repo').evaluateAll((nodes) => nodes.map((n) => [
     n.querySelector('h2').textContent, n.querySelector('.repo-kicker').textContent,
     [...n.querySelectorAll('.group h3')].map((h) => h.textContent).sort()]))).sort();
-  if (JSON.stringify(repos) !== JSON.stringify([['other', 'Folder', ['Other session']],
+  if (JSON.stringify(repos) !== JSON.stringify([['gone', 'Folder', ['Gone session']],
+    ['other', 'Folder', ['Other session']],
     ['repo', 'Repository', ['Live session', 'session s-untitl']]])) {
     fail('repository sections: ' + JSON.stringify(repos));
   }
@@ -77,7 +79,7 @@ try {
   if (!(await row('Foxtrot').locator('.badge.danger').count())) fail('no missing-file badge');
   step('states at a glance: ' + JSON.stringify(classes));
   const stats = await page.locator('#overview .value').allTextContents();
-  if (JSON.stringify(stats) !== '["8","1","1"]') fail('overview: ' + JSON.stringify(stats));
+  if (JSON.stringify(stats) !== '["10","2","1"]') fail('overview: ' + JSON.stringify(stats));
   step('overview: documents, notes to send, sessions open = ' + stats.join(', '));
   if ((await row('Alpha').getByRole('button', { name: 'Send to session' }).getAttribute('class')) !== 'primary' ||
       (await row('Charlie').getByRole('button', { name: 'Send to session' }).getAttribute('class')) === 'primary') {
@@ -131,18 +133,18 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.doc').length === 1);
   await page.locator('#filter').fill('');
   await page.locator('#show-pending').click();
-  await page.waitForFunction(() => document.querySelectorAll('.doc').length === 1 &&
-    document.querySelector('.doc').textContent.includes('Alpha'));
+  await page.waitForFunction(() => document.querySelectorAll('.doc').length === 2 &&
+    [...document.querySelectorAll('.doc')].every((n) => /Alpha|Kilo/.test(n.textContent)));
   await page.locator('#show-all').click();
-  await page.waitForFunction(() => document.querySelectorAll('.doc').length === 8);
-  step('filter by text, and "Notes to send" shows Alpha alone');
+  await page.waitForFunction(() => document.querySelectorAll('.doc').length === 10);
+  step('filter by text, and "Notes to send" shows Alpha and Kilo');
 
   // Attach Bravo, which has no known session, through the picker.
   await row('Bravo').getByRole('button', { name: 'Attach to session…' }).click();
   await page.waitForSelector('#picker[open] .option');
   const options = page.locator('#picker .option');
   const names = await options.locator('.name').allTextContents();
-  if (JSON.stringify(names) !== '["Live session","Other session","Untitled session"]') {
+  if (JSON.stringify(names) !== '["Live session","Other session","Untitled session","Gone session"]') {
     fail('picker: open first, then most recent, never a subagent nor an unresumable one: ' + JSON.stringify(names));
   }
   if (!(await options.nth(0).locator('.badge.live').count())) fail('no open badge in the picker');
@@ -269,7 +271,7 @@ try {
   // another group moves, though Juliet and Golf could be taken.
   const groupCount = await page.locator('#groups .group').count();
   const buttons = await page.locator('#groups .group > .group-head .group-tools .cleanup').count();
-  if (groupCount !== 4 || buttons !== groupCount) fail('Cleanup files per group: ' + buttons + '/' + groupCount);
+  if (groupCount !== 5 || buttons !== groupCount) fail('Cleanup files per group: ' + buttons + '/' + groupCount);
   const idsBefore = await page.evaluate(() => [...document.querySelectorAll('#groups .doc')].map((n) => n.dataset.id));
   const foxtrotId = await row('Foxtrot').getAttribute('data-id');
   await group('Other session').screenshot({ path: join(outDir, 'index-session-group.png') });
@@ -433,6 +435,115 @@ try {
   if (!(await page.locator('.doc', { hasText: 'Hotel' }).count())) fail('Cleanup took a protected document');
   if (!(await cleanupButton.isDisabled())) fail('Cleanup files still offered with nothing to clean');
   step('Cleanup files: ' + (await page.locator('#message').textContent()));
+
+  // -- Cleanup session and Rename (2026-12-14) ---------------------------------
+  // A closed session has both; an open one says why in their place; a session
+  // whose conversation is not on this machine has Cleanup session, no Rename.
+  const goneGroup = group('Gone session');
+  const goneIds = await goneGroup.locator('.doc').evaluateAll((nodes) => nodes.map((n) => n.dataset.id));
+  if (goneIds.length !== 2) fail('Gone session holds ' + goneIds.length + ' documents, not 2');
+  const openHint = await group('Live session').locator('.session-open-hint').allTextContents();
+  if (JSON.stringify(openHint) !== JSON.stringify(['Open in a terminal: close it to clean it up or rename it']) ||
+      (await group('Live session').locator('.cleanup-session, .rename-session').count())) {
+    fail('the open session offers Cleanup session or Rename: ' + JSON.stringify(openHint));
+  }
+  step('an open session has neither Cleanup session nor Rename: ' + openHint[0]);
+  const lastUsed = await group('Other session').locator('.group-meta .chip', { hasText: 'last used' }).allTextContents();
+  if (lastUsed.length !== 1 || !/^last used \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(lastUsed[0])) {
+    fail('last used chip: ' + JSON.stringify(lastUsed));
+  }
+  step('a closed session shows when it was last used: ' + lastUsed[0]);
+
+  const noConv = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+  noConv.on('pageerror', (e) => errors.push(e.message));
+  await noConv.route('**/api/docs', async (route) => {
+    const data = await (await route.fetch()).json();
+    for (const g of data.sessions) if (g.session_id === 's-other') g.resumable = false;
+    await route.fulfill({ json: data });
+  });
+  await noConv.goto(base + '/');
+  await noConv.waitForSelector('#groups .group');
+  const otherNoConv = noConv.locator('#groups .group', { has: noConv.locator('h3', { hasText: 'Other session' }) });
+  if ((await otherNoConv.locator('.rename-session').count()) || !(await otherNoConv.locator('.cleanup-session').count())) {
+    fail('a session with no conversation here offers Rename, or lacks Cleanup session');
+  }
+  await otherNoConv.locator('.cleanup-session').click();
+  await noConv.waitForSelector('#cleanup-session[open]');
+  const noConvText = await noConv.locator('#cleanup-session-text').textContent();
+  if (!/^\d+ files? deleted from the disk now \(no conversation of it on this machine\)\. This cannot be undone\.$/.test(noConvText)) {
+    fail('a session with no conversation here, its Cleanup session text: ' + noConvText);
+  }
+  await noConv.close();
+  step('a session with no conversation here: Cleanup session, no Rename, and its text: ' + noConvText);
+
+  const beforeGone = await page.evaluate(() => [...document.querySelectorAll('#groups .doc')].map((n) => n.dataset.id));
+  await goneGroup.getByRole('button', { name: 'Cleanup session' }).click();
+  await page.waitForSelector('#cleanup-session[open]');
+  const goneDialog = await page.evaluate(() => ['cleanup-session-title', 'cleanup-session-text',
+    'cleanup-session-notes', 'cleanup-session-confirm', 'cleanup-session-hint']
+    .map((id) => document.getElementById(id).textContent));
+  const goneItems = await page.locator('#cleanup-session-list li').allTextContents();
+  const wantText = '2 files deleted from the disk now, and the conversation s-gone removed: ' +
+    'claude --resume will no longer list it. This cannot be undone.';
+  if (goneDialog[0] !== 'Clean up the session Gone session' || goneDialog[1] !== wantText ||
+      goneDialog[2] !== '1 document with notes not sent: they are lost.' ||
+      goneDialog[3] !== 'Delete 2 files and the conversation' ||
+      goneDialog[4] !== 'Nothing is deleted until you confirm.' || goneItems.length !== 2) {
+    fail('session cleanup confirmation: ' + JSON.stringify([goneDialog, goneItems]));
+  }
+  step('Cleanup session asks first: ' + goneDialog[0] + ' | ' + goneDialog[2]);
+  await page.evaluate(() => document.getElementById('toast').classList.remove('show'));
+  await page.screenshot({ path: join(outDir, 'index-session-cleanup.png') });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: join(outDir, 'index-session-cleanup-dark.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fits(390);
+  await page.screenshot({ path: join(outDir, 'index-session-cleanup-phone.png') });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.locator('#cleanup-session-cancel').click();
+  await page.waitForFunction(() => !document.getElementById('cleanup-session').open);
+  if (!(await goneGroup.count()) || (await page.locator('.doc', { hasText: 'Kilo' }).count()) !== 1) {
+    fail('Cancel changed the session');
+  }
+  step('Cancel changes nothing');
+  await goneGroup.getByRole('button', { name: 'Cleanup session' }).click();
+  await page.waitForSelector('#cleanup-session[open]');
+  await page.locator('#cleanup-session-confirm').click();
+  await page.waitForFunction(() => !document.getElementById('cleanup-session').open &&
+    document.getElementById('message').textContent.startsWith('Session s-gone cleaned up: 2 file(s) deleted'));
+  await page.waitForFunction(() => ![...document.querySelectorAll('#groups .group h3')]
+    .some((h) => h.textContent === 'Gone session'));
+  const afterGone = await page.evaluate(() => [...document.querySelectorAll('#groups .doc')].map((n) => n.dataset.id));
+  const keptIds = beforeGone.filter((id) => !goneIds.includes(id)).sort();
+  if (JSON.stringify(afterGone.slice().sort()) !== JSON.stringify(keptIds)) {
+    fail('a session cleanup touched another group: ' + JSON.stringify([beforeGone, afterGone]));
+  }
+  step('session cleanup: ' + (await page.locator('#message').textContent()) + '; every other document stays');
+
+  await group('Other session').locator('.rename-session').click();
+  await page.waitForSelector('#rename-session[open]');
+  const prefilled = await page.locator('#rename-session-input').inputValue();
+  if (prefilled !== 'Other session') fail('Rename not pre-filled with the title: ' + prefilled);
+  await page.locator('#rename-session-input').fill('');
+  await page.locator('#rename-session-confirm').click();
+  await page.waitForFunction(() => document.getElementById('rename-session-hint').classList.contains('problem'));
+  const refused = await page.locator('#rename-session-hint').textContent();
+  if (refused !== 'the title is empty' || !(await page.locator('#rename-session').evaluate((n) => n.open))) {
+    fail('an empty title: ' + refused);
+  }
+  await page.screenshot({ path: join(outDir, 'index-session-rename.png') });
+  step('an empty title is refused in the box, which stays open: ' + refused);
+  await page.locator('#rename-session-input').fill('Renamed session');
+  await page.locator('#rename-session-confirm').click();
+  await page.waitForFunction(() => !document.getElementById('rename-session').open);
+  await page.waitForFunction(() => [...document.querySelectorAll('#groups .group h3')]
+    .some((h) => h.textContent === 'Renamed session'));
+  const oldTitles = await page.locator('#groups .group h3').allTextContents();
+  if (oldTitles.includes('Other session')) fail('the old title is still shown: ' + JSON.stringify(oldTitles));
+  const renamed = await page.locator('#message').textContent();
+  if (renamed !== 'Session s-other renamed: Renamed session') fail('rename message: ' + renamed);
+  step('Rename: ' + renamed);
 
   await page.getByRole('button', { name: 'Restart daemon' }).click();
   await page.waitForFunction(() => document.getElementById('message').textContent.startsWith('Restart asked'));

@@ -119,6 +119,13 @@ def test_the_index_page_offers_every_tray_control(tmp_path, monkeypatch, make_do
     conversation(projects, "s-untitled", cwd=str(ws / "third"), when=now - 2 * 86400)
     conversation(projects, "agent-sub1", folder="-x/s-live/subagents", title="A subagent",
                  when=now)
+    # A closed session of two documents, one with a note not sent: Cleanup session takes all.
+    conversation(projects, "s-gone", cwd=str(ws / "gone"), title="Gone session",
+                 when=now - 10 * 86400)
+    (ws / "gone").mkdir(parents=True)
+    history = claude.claude_dir() / "file-history" / "s-gone"
+    history.mkdir(parents=True)
+    (history / "edit.json").write_text("{}")
     transcript(projects, "s-title-only", lines=(
         compact({"type": "ai-title", "aiTitle": "Never resumable"}),))
     (tmp_path / "live.sock").write_text("")
@@ -150,6 +157,12 @@ def test_the_index_page_offers_every_tray_control(tmp_path, monkeypatch, make_do
     hotel = registry.register(make_doc("<p>h</p>", name="h.html", title="Hotel"),
                               session="")["id"]
     registry.update(hotel, status="delivered")
+    kilo_path = make_doc("<p>k</p>", name="k.html", title="Kilo")
+    kilo = registry.register(kilo_path, session="s-gone", cwd=ws / "gone")["id"]
+    registry.replace_annotations(kilo, [{"id": "k1", "selector": "body", "quote": "k",
+                                         "note": "not sent yet"}])
+    lima_path = make_doc("<p>l</p>", name="l.html", title="Lima")
+    registry.register(lima_path, session="s-gone", cwd=ws / "gone")
     registry.replace_annotations(alpha, [{"id": "n1", "selector": "body", "quote": "a",
                                           "note": "from the index page"}])
     reports = tmp_path / "pick" / "reports"          # no docs/ on the way
@@ -192,6 +205,12 @@ def test_the_index_page_offers_every_tray_control(tmp_path, monkeypatch, make_do
     assert folders.load_excluded() == []                        # and the exclusion removed
     assert bravo_path.exists() and not charlie_path.exists()
     assert bravo and charlie and asked == ["restart", "stop"]
+    # Cleanup session (s-gone): its files, its conversation and its file-history are gone.
+    assert not kilo_path.exists() and not lima_path.exists()
+    assert not claude.resumable("s-gone") and not history.exists()
+    # Rename (s-other): one line appended, in the form /rename writes.
+    last_line = claude.transcript_of("s-other").read_text(encoding="utf-8").splitlines()[-1]
+    assert last_line == '{"type":"custom-title","customTitle":"Renamed session","sessionId":"s-other"}'
 
 
 CHANGES_A = (

@@ -379,6 +379,7 @@
       if (folder) meta.append(chip('folder', folder, 'mono', 'The folder the session runs in: ' + cwd));
       meta.append(idChip(group));
       meta.append(chip('doc', plural(docs.length, 'document')));
+      if (group.last_active) meta.append(lastUsed(group.last_active));
     } else {
       // The count stays in sight when the group is folded.
       meta.append(chip('doc', plural(docs.length, 'document')), make('span', 'group-advice',
@@ -386,6 +387,7 @@
     }
     const tools = make('div', 'group-tools');
     tools.append(cleanupButton(docs, group));
+    if (known) tools.append(...sessionTools(group));
     tools.append(foldable(section, head, 'session:' + group.session_id,
       known ? 'the session ' + group.title : 'the documents without a known session'));
     head.append(badge, kicker, make('h3', '', group.title), meta, tools);
@@ -465,7 +467,8 @@
     staleBanner.hidden = data.stale === false;
     $('version').textContent = data.version ? `v${data.version}` : '';
     renderOverview(data);
-    if (busy || menuOpen() || picker.open || cleanupDialog.open) return;
+    if (busy || menuOpen() || picker.open || cleanupDialog.open ||
+        sessionCleanupDialog.open || renameDialog.open) return;
     const key = JSON.stringify([data.docs, data.sessions, filterText, onlyPending, home,
                                 Math.floor(Date.now() / 60000)]);
     if (key === shownDocs) return;
@@ -626,6 +629,153 @@
     } finally {
       busy = false;
       cleanupConfirm.disabled = false;
+      await refresh();
+    }
+  });
+
+  // -- Cleanup session and Rename (2026-12-14) ----------------------------------
+  // Both act on a closed session. An open one gets a line in their place, and a
+  // session whose conversation is not on this machine gets no Rename: the daemon
+  // would refuse it. Cleanup session deletes the files of EVERY document of the
+  // session, the ones the filter hides too, so its dialog counts the group's own.
+
+  // The date of the session's latest transcript, in the browser's time zone.
+  function lastUsed(epoch) {
+    const when = new Date(epoch * 1000);
+    const two = (n) => String(n).padStart(2, '0');
+    const node = make('span', 'chip', 'last used ' + when.getFullYear() + '-' +
+      two(when.getMonth() + 1) + '-' + two(when.getDate()) + ' ' +
+      two(when.getHours()) + ':' + two(when.getMinutes()));
+    node.title = when.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'long' });
+    return node;
+  }
+
+  function sessionDocs(group) {
+    const ids = new Set(group.docs || []);
+    return ((lastData && lastData.docs) || []).filter((doc) => ids.has(doc.id));
+  }
+
+  function sessionTools(group) {
+    if (group.open) {
+      return [make('span', 'hint session-open-hint',
+        'Open in a terminal: close it to clean it up or rename it')];
+    }
+    const nodes = [plain('Cleanup session', 'cleanup-session',
+      'Delete the files of its documents now, and remove its conversation from this machine',
+      () => openSessionCleanup(group))];
+    if (group.resumable) {
+      nodes.push(plain('Rename', 'rename-session',
+        'Give the conversation the title /rename would give it', () => openRename(group)));
+    }
+    return nodes;
+  }
+
+  const sessionCleanupDialog = $('cleanup-session');
+  const sessionCleanupConfirm = $('cleanup-session-confirm');
+  const sessionCleanupHint = $('cleanup-session-hint');
+  let sessionCleanupFor = null;      // the group the open dialog acts on
+
+  function openSessionCleanup(group) {
+    const docs = sessionDocs(group);
+    const onDisk = docs.filter((doc) => doc.exists).length;
+    const pending = docs.filter((doc) => doc.pending > 0).length;
+    sessionCleanupFor = group;
+    $('cleanup-session-title').textContent = 'Clean up the session ' + group.title;
+    $('cleanup-session-text').textContent = plural(onDisk, 'file') + ' deleted from the disk now' +
+      (group.resumable
+        ? ', and the conversation ' + group.session_id.slice(0, 8) +
+          ' removed: claude --resume will no longer list it. This cannot be undone.'
+        : ' (no conversation of it on this machine). This cannot be undone.');
+    const list = $('cleanup-session-list');
+    list.textContent = '';
+    for (const doc of docs.slice(0, 8)) {
+      const item = make('li', '', (doc.title || doc.path) + ' ');
+      item.append(make('span', 'mono', shortPath(doc)));
+      if (!doc.exists) item.append(' ', make('span', 'badge danger', 'file missing'));
+      list.append(item);
+    }
+    if (docs.length > 8) list.append(make('li', '', '… and ' + (docs.length - 8) + ' more'));
+    $('cleanup-session-notes').textContent = pending
+      ? plural(pending, 'document') + ' with notes not sent: they are lost.' : '';
+    sessionCleanupConfirm.textContent = 'Delete ' + plural(onDisk, 'file') + ' and the conversation';
+    sessionCleanupConfirm.disabled = false;
+    sessionCleanupHint.className = 'hint';
+    sessionCleanupHint.textContent = 'Nothing is deleted until you confirm.';
+    sessionCleanupDialog.showModal();
+    sessionCleanupConfirm.focus();
+  }
+
+  $('cleanup-session-cancel').addEventListener('click', () => sessionCleanupDialog.close());
+  sessionCleanupDialog.addEventListener('click', (e) => {
+    if (e.target === sessionCleanupDialog) sessionCleanupDialog.close();
+  });
+  sessionCleanupDialog.addEventListener('close', () => {
+    sessionCleanupFor = null;
+    if (lastData) render(lastData);
+  });
+  sessionCleanupConfirm.addEventListener('click', async () => {
+    if (busy || !sessionCleanupFor) return;
+    busy = true;
+    sessionCleanupConfirm.disabled = true;
+    try {
+      const answer = await call('POST', '/api/sessions/' +
+        encodeURIComponent(sessionCleanupFor.session_id) + '/cleanup');
+      sessionCleanupDialog.close();
+      say(answer.message, false);
+    } catch (err) {
+      // The toast lies under the modal dialog: the refusal is shown in it.
+      sessionCleanupHint.className = 'hint problem';
+      sessionCleanupHint.textContent = err.message;
+    } finally {
+      busy = false;
+      sessionCleanupConfirm.disabled = false;
+      await refresh();
+    }
+  });
+
+  const renameDialog = $('rename-session');
+  const renameInput = $('rename-session-input');
+  const renameConfirm = $('rename-session-confirm');
+  const renameHint = $('rename-session-hint');
+  let renameFor = null;              // the group the open dialog renames
+
+  function openRename(group) {
+    renameFor = group;
+    $('rename-session-title').textContent = 'Rename the session ' + group.title;
+    renameInput.value = group.title;
+    renameHint.className = 'hint';
+    renameHint.textContent = 'Nothing changes until you confirm.';
+    renameDialog.showModal();
+    renameInput.focus();
+    renameInput.select();
+  }
+
+  $('rename-session-cancel').addEventListener('click', () => renameDialog.close());
+  renameDialog.addEventListener('click', (e) => {
+    if (e.target === renameDialog) renameDialog.close();
+  });
+  renameDialog.addEventListener('close', () => {
+    renameFor = null;
+    if (lastData) render(lastData);
+  });
+  renameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); renameConfirm.click(); }
+  });
+  renameConfirm.addEventListener('click', async () => {
+    if (busy || !renameFor) return;
+    busy = true;
+    renameConfirm.disabled = true;
+    try {
+      const answer = await call('POST', '/api/sessions/' +
+        encodeURIComponent(renameFor.session_id) + '/rename', { title: renameInput.value });
+      renameDialog.close();
+      say(answer.message, false);
+    } catch (err) {
+      renameHint.className = 'hint problem';
+      renameHint.textContent = err.message;
+    } finally {
+      busy = false;
+      renameConfirm.disabled = false;
       await refresh();
     }
   });

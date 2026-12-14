@@ -154,6 +154,23 @@ def test_a_conversation_in_two_project_folders_is_listed_once_at_its_latest_date
     assert [(s["id"], s["last_active"]) for s in claude.sessions()] == [("s-dup", 2000.0)]
 
 
+def test_last_active_is_the_latest_transcript_of_the_session_in_any_folder():
+    from fakes import conversation
+    projects = claude.projects_dir()
+    conversation(projects, "s-act", folder="-a", when=5000.0)
+    conversation(projects, "s-act", folder="-b", when=1000.0)
+    assert claude.last_active("s-act") == 5000.0
+
+
+def test_last_active_is_none_without_a_transcript_or_for_a_malformed_id():
+    from fakes import conversation
+    conversation(claude.projects_dir(), "s-act", when=1000.0)
+    assert claude.last_active("s-none") is None
+    assert claude.last_active("") is None
+    # Not a session id: the glob would match s-act.jsonl all the same.
+    assert claude.last_active("s-*") is None
+
+
 # -- Rename, and what a conversation leaves on disk (2026-12-14) ----------------
 
 RENAMED_LINE = '{"type":"custom-title","customTitle":"Révision du plan","sessionId":"s-ren"}'

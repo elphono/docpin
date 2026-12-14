@@ -326,18 +326,25 @@
                   padding: 0; border: 1px solid var(--line); border-radius: 14px;
                   background: var(--paper); color: var(--ink); box-shadow: var(--shadow-pop); }
   dialog#picker[open] { display: flex; flex-direction: column; }
-  dialog#picker::backdrop, dialog#cleanup::backdrop { background: rgba(9, 12, 17, .45); }
-  dialog#cleanup { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
+  dialog#picker::backdrop, dialog#cleanup::backdrop,
+  dialog#cleanup-session::backdrop, dialog#rename-session::backdrop { background: rgba(9, 12, 17, .45); }
+  dialog#cleanup, dialog#cleanup-session, dialog#rename-session {
+                   width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
                    padding: 0; border: 1px solid var(--line); border-radius: 14px;
                    background: var(--paper); color: var(--ink); box-shadow: var(--shadow-pop); }
-  dialog#cleanup[open] { display: flex; flex-direction: column; }
-  #cleanup-list { margin: 0; padding: 10px 16px 4px 34px; overflow-y: auto; display: grid; gap: 4px;
+  dialog#cleanup[open], dialog#cleanup-session[open], dialog#rename-session[open] {
+                   display: flex; flex-direction: column; }
+  #cleanup-list, #cleanup-session-list { margin: 0; padding: 10px 16px 4px 34px; overflow-y: auto; display: grid; gap: 4px;
                   font-size: 14px; }
-  #cleanup-list li { overflow-wrap: anywhere; }
-  #cleanup-list .mono { color: var(--faint); }
+  #cleanup-list li, #cleanup-session-list li { overflow-wrap: anywhere; }
+  #cleanup-list .mono, #cleanup-session-list .mono { color: var(--faint); }
   .cleanup-kept { margin: 0; padding: 4px 16px 12px; font-size: 13px; color: var(--muted); }
   .cleanup-kept:empty { display: none; }
-  .group-tools .cleanup { padding: 6px 10px; }
+  .group-tools .cleanup, .group-tools .cleanup-session, .group-tools .rename-session { padding: 6px 10px; }
+  .session-open-hint { margin: 0; align-self: center; max-width: 260px; font-size: 12.5px;
+                       color: var(--faint); text-align: right; overflow-wrap: anywhere; }
+  #cleanup-session-notes { color: var(--danger); }
+  #rename-session-input { width: 100%; font-size: 15px; }
   .picker-head { padding: 16px 16px 10px; display: grid; gap: 2px; border-bottom: 1px solid var(--line); }
   .picker-head h2 { margin: 0; font-size: 16px; }
   .picker-head p { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -513,6 +520,34 @@
     <span class="hint" id="cleanup-hint">Nothing is deleted now.</span>
     <button type="button" id="cleanup-cancel">Cancel</button>
     <button type="button" id="cleanup-confirm" class="primary">Unmanage</button>
+  </div>
+</dialog>
+<dialog id="cleanup-session" aria-labelledby="cleanup-session-title">
+  <div class="picker-head">
+    <h2 id="cleanup-session-title"></h2>
+    <p id="cleanup-session-text"></p>
+  </div>
+  <ul id="cleanup-session-list"></ul>
+  <p id="cleanup-session-notes" class="cleanup-kept"></p>
+  <div class="picker-foot">
+    <span class="hint" id="cleanup-session-hint">Nothing is deleted until you confirm.</span>
+    <button type="button" id="cleanup-session-cancel">Cancel</button>
+    <button type="button" id="cleanup-session-confirm" class="danger"></button>
+  </div>
+</dialog>
+<dialog id="rename-session" aria-labelledby="rename-session-title">
+  <div class="picker-head">
+    <h2 id="rename-session-title"></h2>
+    <p>The title is written at the end of the conversation, as /rename does.</p>
+  </div>
+  <div class="picker-search">
+    <input id="rename-session-input" type="text" maxlength="200" autocomplete="off"
+           spellcheck="false" aria-label="New title of the session">
+  </div>
+  <div class="picker-foot">
+    <span class="hint" id="rename-session-hint"></span>
+    <button type="button" id="rename-session-cancel">Cancel</button>
+    <button type="button" id="rename-session-confirm" class="primary">Rename</button>
   </div>
 </dialog>
 <script src="/static/index.js"></script>

@@ -562,6 +562,16 @@ def test_the_listing_says_which_session_groups_are_open(daemon, make_doc, tmp_pa
         "s-open": True, "s-closed": False, "": False}
 
 
+def test_each_session_group_says_when_its_conversation_was_last_written(daemon, make_doc):
+    conversation(claude.projects_dir(), "s-used", cwd="/work", when=1234.5)
+    registry.register(make_doc("<p>a</p>", name="a.html"), session="s-used")
+    registry.register(make_doc("<p>b</p>", name="b.html"), session="s-no-transcript")
+    registry.register(make_doc("<p>c</p>", name="c.html"), session="")
+    groups = daemon.request("GET", "/api/docs")[1]["sessions"]
+    assert {g["session_id"]: g["last_active"] for g in groups} == {
+        "s-used": 1234.5, "s-no-transcript": None, "": None}
+
+
 def test_the_folder_field_is_offered_subfolders(daemon, tmp_path):
     (tmp_path / "pick" / "alpha").mkdir(parents=True)
     from urllib.parse import quote

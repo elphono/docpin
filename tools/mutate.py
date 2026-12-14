@@ -863,6 +863,10 @@ MUTATIONS = (
              "ensure_ascii=False, separators=(\",\", \":\")) + \"\\n\"",
              "ensure_ascii=False) + \"\\n\"",
              "the title line has the compact form Claude Code writes"),
+    Mutation("last-active-oldest", "src/annotate/claude.py",
+             "    return max(stamps) if stamps else None\n",
+             "    return min(stamps) if stamps else None\n",
+             "the date of a session is its latest transcript, not its oldest"),
 )
 
 
