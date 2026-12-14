@@ -4,6 +4,13 @@ What is shipped, what is next, and what is deliberately not on the list. Items m
 done)** have a written design in [docs/etude-reutilisation.html](docs/etude-reutilisation.html);
 items marked **(proposal)** are ideas, not commitments.
 
+## Shipped — v0.13
+
+- **Cleanup session** on a closed session's group (v0.13): it deletes at once the files of the session's documents and its conversation under `~/.claude`, so `claude --resume` stops listing it. An open session is refused before anything is touched.
+- **Rename** on a resumable session's group (v0.13): it appends to the transcript the title line `/rename` writes, in Claude Code's compact form, and refuses an open session or a title it cannot write.
+- **Last used date** on each session's group (v0.13): the date of the session's latest transcript, in whichever project folder it was written.
+- **Drag and drop** a document onto another session's group (v0.13): it goes under that session, or out of its session onto the group of documents without one. A session that cannot be resumed refuses the drop.
+
 ## Shipped — v0.11
 
 - **The Windows tray icon offers only Restart daemon** (v0.11): its menu no longer lists the tracked
