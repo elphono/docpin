@@ -1,5 +1,6 @@
 // Drives the index page in a real headless Chromium: every tray control, and
-// attaching a document to a session through the picker.
+// attaching a document to a session through the picker, and by dragging it
+// onto a session group.
 //
 //   node index_check.mjs <playwright-dir> <base-url> <out-dir> <folder-to-add>
 //
@@ -634,6 +635,154 @@ try {
   await old.close();
   step('an older daemon: banner shown, sessions listed flat');
 
+  // Drag and drop (2026-12-14). A document dragged onto a session group goes
+  // under that session, as Attach to session… does; a group that does not take
+  // it refuses the gesture. Before this block the page holds: Live session
+  // (open) with Alpha, Renamed session (closed, resumable) with Echo, and the
+  // documents without a session with Hotel. test_browser.py checks the registry.
+  {
+    await page.setViewportSize({ width: 1100, height: 900 });
+    const postPath = new RegExp('^/api/docs/[^/]+/session$');
+    const countPosts = (list) => (r) => {
+      if (r.method() === 'POST' && postPath.test(new URL(r.url()).pathname)) list.push(r.url());
+    };
+    const posts = [];
+    page.on('request', countPosts(posts));
+    const docNamed = (name, p = page) => p.locator('#groups .doc', {
+      has: p.locator('a.title', { hasText: new RegExp('^' + name + '$') }),
+    });
+    const groupOn = (p, title) => p.locator('#groups .group', { has: p.locator('h3', { hasText: title }) });
+    const renamed = groupOn(page, 'Renamed session');
+    const unknownGroup = page.locator('#groups .group.unknown');
+    const UNKNOWN = 'documents without a known session';
+    const S0 = [['Live session', ['Alpha']], ['Renamed session', ['Echo']], [UNKNOWN, ['Hotel']]];
+    const S1 = [['Renamed session', ['Echo']], [UNKNOWN, ['Alpha', 'Hotel']]];
+    const S2 = [['Renamed session', ['Echo', 'Hotel']], [UNKNOWN, ['Alpha']]];
+    const byTitle = (a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
+    const shape = (groups) => groups.map(([title, docs]) => ({ title, docs: docs.slice().sort() })).sort(byTitle);
+    // Waits until the page shows these groups, each with its documents, sorted.
+    const settle = (p, groups) => p.waitForFunction((expected) => {
+      const order = (a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
+      const now = [...document.querySelectorAll('#groups .group')].map((s) => ({
+        title: s.querySelector('h3').textContent,
+        docs: [...s.querySelectorAll('.doc a.title')].map((a) => a.textContent).sort(),
+      })).sort(order);
+      return JSON.stringify(now) === JSON.stringify(expected);
+    }, shape(groups), { timeout: 8000 }).then(() => true, () => false);
+    const shownGroups = (p) => p.evaluate(() => [...document.querySelectorAll('#groups .group')].map((s) => [
+      s.querySelector('h3').textContent, [...s.querySelectorAll('.doc a.title')].map((a) => a.textContent)]));
+    const lit = (p, title) => p.waitForFunction((t) => [...document.querySelectorAll('.group.drop-target h3')]
+      .some((h) => h.textContent === t), title, { timeout: 5000 }).then(() => true, () => false);
+    // Records every dragover over a group: its title, whether the group took it
+    // (preventDefault) and the dropEffect it set. A recorder that never sees a
+    // dragover would prove nothing, so the callers check the list is not empty.
+    const watchDrops = (p) => p.evaluate(() => {
+      window.__over = [];
+      document.addEventListener('dragover', (e) => {
+        const section = e.target instanceof Element ? e.target.closest('#groups .group') : null;
+        if (section) {
+          window.__over.push([section.querySelector('h3').textContent, e.defaultPrevented, e.dataTransfer.dropEffect]);
+        }
+      });
+    });
+    const overs = (p, title) => p.evaluate((t) => (window.__over || []).filter(([g]) => g === t), title);
+    // The mouse holds a drag: down on the source, moved onto the header of the target.
+    const holdOver = async (p, source, target) => {
+      await source.hover();
+      await p.mouse.down();
+      await target.scrollIntoViewIfNeeded();
+      const box = await target.boundingBox();
+      if (!box) fail('a group to drop on is not on the page');
+      await p.mouse.move(box.x + box.width / 2, box.y + 40, { steps: 12 });
+    };
+    const filterTo = (p, text) => p.evaluate((t) => {
+      const input = document.getElementById('filter');
+      input.value = t;
+      input.dispatchEvent(new Event('input'));
+    }, text);
+    const nextPoll = (p) => p.waitForResponse((r) => r.url().endsWith('/api/docs') && r.request().method() === 'GET');
+
+    if (!(await settle(page, S0))) fail('before the drags: ' + JSON.stringify(await shownGroups(page)));
+    await watchDrops(page);
+
+    // 1. Alpha, a document of an open session, onto the documents without a session: detached there.
+    await docNamed('Alpha').locator('.meta').dragTo(unknownGroup);
+    if (!(await settle(page, S1))) fail('dropped on the documents without a session: ' + JSON.stringify(await shownGroups(page)));
+    step('dropped on the documents without a session, Alpha is detached there');
+
+    // 2. Hotel onto Renamed session, closed and resumable. Held over the group:
+    // the group is highlighted, the page is not redrawn under the pointer (the
+    // filter below hides every row, and the dragged row must stay), then the
+    // drop attaches Hotel to it.
+    await docNamed('Hotel').evaluate((row) => { window.__dragRow = row; });
+    await holdOver(page, docNamed('Hotel').locator('.meta'), renamed);
+    if (!(await lit(page, 'Renamed session'))) fail('no highlight on the group that takes Hotel');
+    if (!(await page.evaluate(() => document.body.classList.contains('dragging')))) fail('no dragging class during the drag');
+    await filterTo(page, 'no such document');
+    const kept = await page.evaluate(() => window.__dragRow.isConnected);
+    await filterTo(page, '');
+    if (!kept) fail('the page redrew during a drag: the dragged row was replaced');
+    await page.screenshot({ path: join(outDir, 'index-drag.png') });
+    await page.mouse.up();
+    if (!(await settle(page, S2))) fail('dropped on Renamed session: ' + JSON.stringify(await shownGroups(page)));
+    const says = await page.locator('#message').textContent();
+    if (!says.startsWith('Hotel attached to Renamed session')) fail('the drop says: ' + says);
+    if (await renamed.evaluate((n) => n.classList.contains('folded'))) fail('the drop folded the group it landed on');
+    if (!(await overs(page, 'Renamed session')).some(([, taken, effect]) => taken && effect === 'move')) {
+      fail('Renamed session never took the drop');
+    }
+    step('dropped on a closed, resumable session, Hotel is under it, the group not folded: ' + says);
+
+    // 3. A drag that starts on a link or on a button moves nothing, even over a
+    // group that would take the document: no request, no picker.
+    posts.length = 0;
+    const alpha = docNamed('Alpha');
+    const polled = nextPoll(page);
+    await alpha.locator('a.title').dragTo(renamed);
+    await polled;
+    if (posts.length) fail('a drag that started on a link sent ' + posts.length + ' request(s)');
+    if (!(await settle(page, S2))) fail('a drag that started on a link moved a document: ' + JSON.stringify(await shownGroups(page)));
+    const polledAgain = nextPoll(page);
+    await alpha.getByRole('button', { name: 'Attach to session…' }).dragTo(renamed);
+    await polledAgain;
+    if (posts.length) fail('a drag that started on a button sent ' + posts.length + ' request(s)');
+    if (!(await settle(page, S2))) fail('a drag that started on a button moved a document: ' + JSON.stringify(await shownGroups(page)));
+    if (await page.locator('#picker').evaluate((d) => d.open)) fail('a drag from a button opened the picker');
+    step('a drag that starts on a link or a button moves nothing');
+
+    // 4. A session that cannot be resumed here (its conversation is refused, here
+    // a route stands in for it) refuses Alpha: the drag reaches the group, which
+    // is not highlighted, answers dropEffect none and takes no drop; nothing is sent.
+    const refusing = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+    refusing.on('pageerror', (e) => errors.push(e.message));
+    const refusedPosts = [];
+    refusing.on('request', countPosts(refusedPosts));
+    await refusing.route('**/api/docs', async (route) => {
+      const data = await (await route.fetch()).json();
+      for (const g of data.sessions) if (g.session_id === 's-other') g.resumable = false;
+      await route.fulfill({ json: data });
+    });
+    await refusing.goto(base + '/');
+    await refusing.waitForSelector('#groups .group');
+    await watchDrops(refusing);
+    const refuses = groupOn(refusing, 'Renamed session');
+    await holdOver(refusing, docNamed('Alpha', refusing).locator('.meta'), refuses);
+    const reached = await refusing.waitForFunction(() => (window.__over || []).some(([t]) => t === 'Renamed session'),
+      null, { timeout: 5000 }).then(() => true, () => false);
+    if (!reached) fail('the drag never reached the group that refuses it: nothing was tested');
+    if (await refuses.evaluate((n) => n.classList.contains('drop-target'))) fail('a group that refuses a document is highlighted');
+    const refusedOver = await overs(refusing, 'Renamed session');
+    if (refusedOver.some(([, taken, effect]) => taken || effect !== 'none')) {
+      fail('a refused drop is allowed: ' + JSON.stringify(refusedOver));
+    }
+    const polledRefusing = nextPoll(refusing);
+    await refusing.mouse.up();
+    await polledRefusing;
+    if (refusedPosts.length) fail('a refused document was sent to the server');
+    if (!(await settle(refusing, S2))) fail('the refused document moved: ' + JSON.stringify(await shownGroups(refusing)));
+    await refusing.close();
+    step('a session that cannot be resumed refuses the drop: no highlight, cursor none, nothing sent');
+  }
   if (errors.length) fail('page errors: ' + errors.join(' | '));
   step('no page error');
 } finally {

@@ -211,6 +211,11 @@ def test_the_index_page_offers_every_tray_control(tmp_path, monkeypatch, make_do
     # Rename (s-other): one line appended, in the form /rename writes.
     last_line = claude.transcript_of("s-other").read_text(encoding="utf-8").splitlines()[-1]
     assert last_line == '{"type":"custom-title","customTitle":"Renamed session","sessionId":"s-other"}'
+    # Drag and drop, the last block of index_check.mjs: Alpha was dropped on the
+    # documents without a session, Hotel on Renamed session (s-other, which Echo keeps).
+    docs_now = registry.all_docs()
+    assert docs_now[alpha]["session_id"] == "" and docs_now[hotel]["session_id"] == "s-other"
+    assert docs_now[echo]["session_id"] == "s-other" and docs_now[hotel]["status"] == "delivered"
 
 
 CHANGES_A = (

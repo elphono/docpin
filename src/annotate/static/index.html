@@ -257,6 +257,12 @@
   .menu button.danger:hover { background: var(--danger-soft); }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 
+  /* -- drag and drop: a document goes under the session that takes it -- */
+  .doc { cursor: grab; }
+  body.dragging { user-select: none; }
+  .group.drop-target { outline: 2px dashed var(--tone); outline-offset: 4px;
+                       background: var(--tone-soft); }
+
   /* -- empty states ------------------------------------------------------- */
   .empty { padding: 28px 20px; text-align: center; color: var(--muted); }
   .empty h2 { margin: 0 0 6px; font-size: 16px; color: var(--ink); }

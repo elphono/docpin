@@ -8,7 +8,8 @@
  * known session shows "Attach to session…" in sight (decision of 2026-10-08):
  * the picker lists the conversations of this machine (/api/sessions, open ones
  * first), filtered as the user types (title, folder, start of the id), and
- * attaching moves the document into that session's group.
+ * attaching moves the document into that session's group, and a document
+ * dragged onto a session group is attached to it (2026-12-14).
  * In the header of every group, "Cleanup files" (decision of 2026-10-19 for
  * the documents without a known session, 2026-10-20 for each session): an
  * in-page confirmation, then the batch, on that group only. The id chip of a
@@ -357,6 +358,93 @@
     return toggle;
   }
 
+  // -- drag and drop (2026-12-14) ----------------------------------------------
+  // A document dragged onto a session group goes under that session, as
+  // "Attach to session…" does (POST …/session). A group takes the drop only
+  // when it is not the document's own group, and it is either the group of the
+  // documents without a session (which detaches them) or a session `resumable`
+  // says `claude --resume` would find. Any other group refuses the gesture: no
+  // highlight, and dropEffect "none" so the cursor says so. A drag that starts
+  // on a button or a link moves nothing. The page does not redraw while a
+  // document is dragged: the row under the pointer must stay where it is.
+  let dragged = null;      // { id, from }: the document being dragged, else null
+  let pressed = null;      // the element the mouse went down on, last
+
+  function endDrag() {
+    dragged = null;
+    document.body.classList.remove('dragging');
+    for (const node of document.querySelectorAll('.group.drop-target')) {
+      node.classList.remove('drop-target');
+    }
+  }
+
+  function dragSource(row, doc, from) {
+    row.draggable = true;
+    row.addEventListener('mousedown', (e) => { pressed = e.target; });
+    row.addEventListener('dragstart', (e) => {
+      const origin = pressed instanceof Element ? pressed : e.target;
+      if (origin.closest('button, a, input, details, summary')) {
+        e.preventDefault();    // a press on a control moves nothing
+        return;
+      }
+      dragged = { id: doc.id, from };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', doc.id);
+      document.body.classList.add('dragging');
+    });
+    row.addEventListener('dragend', endDrag);
+    return row;
+  }
+
+  // `inside` counts the pointer's entries and exits of the group: a drag over a
+  // child of the group fires both, so the highlight goes on the last exit.
+  function dropZone(section, group) {
+    const to = group.session_id || '';
+    const takes = () => Boolean(dragged) && dragged.from !== to && (!to || Boolean(group.resumable));
+    let inside = 0;
+    section.addEventListener('dragenter', () => { if (dragged) inside += 1; });
+    section.addEventListener('dragover', (e) => {
+      if (!dragged) return;
+      if (!takes()) {
+        e.dataTransfer.dropEffect = 'none';    // no preventDefault: the browser refuses
+        return;
+      }
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      section.classList.add('drop-target');
+    });
+    section.addEventListener('dragleave', () => {
+      if (!dragged) return;
+      inside = Math.max(0, inside - 1);
+      if (!inside) section.classList.remove('drop-target');
+    });
+    section.addEventListener('drop', (e) => {
+      if (!dragged || !takes()) return;
+      e.preventDefault();
+      const id = dragged.id;
+      endDrag();
+      dropDocument(id, to);
+    });
+  }
+
+  // "Attach to session…" and a drop both attach a document the same way.
+  function attachTo(id, session) {
+    return call('POST', '/api/docs/' + encodeURIComponent(id) + '/session', { session });
+  }
+
+  // The daemon checks the session and answers in words; the page then redraws
+  // from its data, which moves the row. A refusal is said in the toast.
+  async function dropDocument(id, session) {
+    try {
+      const answer = await attachTo(id, session);
+      say(answer.message, false);
+    } catch (err) {
+      say(err.message, true);
+    } finally {
+      await refresh();
+    }
+  }
+
   function groupCard(group, docs) {
     const known = Boolean(group.session_id);
     const section = make('section', 'card group' + (known ? '' : ' unknown')
@@ -392,7 +480,8 @@
       known ? 'the session ' + group.title : 'the documents without a known session'));
     head.append(badge, kicker, make('h3', '', group.title), meta, tools);
     section.append(head);
-    for (const doc of docs) section.append(docRow(doc));
+    dropZone(section, group);
+    for (const doc of docs) section.append(dragSource(docRow(doc), doc, group.session_id || ''));
     return section;
   }
 
@@ -467,8 +556,10 @@
     staleBanner.hidden = data.stale === false;
     $('version').textContent = data.version ? `v${data.version}` : '';
     renderOverview(data);
+    // Not while a document is dragged: a redraw would replace the row under the pointer.
     if (busy || menuOpen() || picker.open || cleanupDialog.open ||
-        sessionCleanupDialog.open || renameDialog.open) return;
+        sessionCleanupDialog.open || renameDialog.open ||
+        document.body.classList.contains('dragging')) return;
     const key = JSON.stringify([data.docs, data.sessions, filterText, onlyPending, home,
                                 Math.floor(Date.now() / 60000)]);
     if (key === shownDocs) return;
@@ -894,7 +985,7 @@
     try {
       const answer = pickerMode === 'send'
         ? await call('POST', '/api/sync/send', { session })
-        : await call('POST', '/api/docs/' + encodeURIComponent(doc.id) + '/session', { session });
+        : await attachTo(doc.id, session);
       picker.close();
       say(answer.message, false);
     } catch (err) {
