@@ -29,6 +29,13 @@ The delay is counted on the wall clock, as file dates are; the hourly
 cadence on the monotonic one, since it is a rhythm of the daemon and not a
 date. `ANNOTATE_CLEANUP_AFTER_DAYS` overrides the delay (the tests); no
 other place holds it, the page reads it from /api/docs.
+
+Cleanup session is the other gesture on a group, for a CLOSED session only
+(decision of 2026-12-14): it deletes at once, not after the delay. The files of
+the session's documents are deleted, the documents leave the registry
+(`registry.forget`), and the conversation is removed from `~/.claude`
+(`claude.remove_history`), so that `claude --resume` no longer lists it.
+`clean_session` refuses an open session before it touches anything.
 """
 from __future__ import annotations
 
@@ -37,9 +44,10 @@ import os
 import time
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from . import registry
+from . import claude, registry
 
 log = logging.getLogger("annotate")
 
@@ -52,6 +60,11 @@ SWEEP_EVERY = 3600.0
 
 class CleanupError(Exception):
     """The delay before deletion, or a cleanup request, is invalid."""
+
+
+class NothingToClean(CleanupError):
+    """Cleanup session has nothing to act on: no listed document of the session
+    and no conversation of it on this machine."""
 
 
 def after_days() -> float:
@@ -155,3 +168,45 @@ class Sweeper:
             return None
         self.next_at = moment + self.every
         return sweep(now)
+
+
+def clean_session(session: str) -> dict[str, list[str]]:
+    """Cleanup session: the files of the documents of `session` are deleted now,
+    the documents are unlisted, and its conversation is removed from ~/.claude
+    (claude.remove_history), so that `claude --resume` no longer lists it.
+
+    An open session is refused before anything is touched (claude.SessionOpen).
+    Returns `{"deleted": files removed, "missing": documents whose file was
+    already gone, "history": paths removed under ~/.claude}`."""
+    if not isinstance(session, str) or not claude.SESSION_ID.match(session):
+        raise CleanupError(f"{session!r} is not a session id")
+    claude.refuse_if_open(session, "cleaning it up")
+    docs = [d for d in registry.summary() if d.get("session_id") == session]
+    if not docs and not claude.history_paths(session):
+        raise NothingToClean(f"session {session[:8]} has no document and no conversation "
+                             "on this machine")
+    deleted: list[str] = []
+    missing: list[str] = []
+    for doc in docs:
+        path = Path(doc["path"])
+        present = path.is_symlink() or path.exists()
+        registry.forget(doc["id"], delete_file=True)
+        (deleted if present else missing).append(str(path))
+        log.info("cleanup session %s: %s %s", session[:8], path,
+                 "deleted" if present else "already missing")
+    history = claude.remove_history(session)
+    log.info("cleanup session %s: %d path(s) of its conversation removed",
+             session[:8], len(history))
+    return {"deleted": deleted, "missing": missing, "history": history}
+
+
+def session_message(session: str, result: dict[str, list[str]]) -> str:
+    """What the page says after a Cleanup session."""
+    text = f"Session {session[:8]} cleaned up: {len(result['deleted'])} file(s) deleted"
+    if result["missing"]:
+        text += f", {len(result['missing'])} already missing"
+    if result["history"]:
+        text += "; its conversation is removed: claude --resume no longer lists it"
+    else:
+        text += "; no conversation of it on this machine"
+    return text + "."

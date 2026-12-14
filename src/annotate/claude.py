@@ -20,7 +20,9 @@ page, where the user attaches a document to one (registry.attach).
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -32,11 +34,31 @@ SESSION_ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,63}$")
 
 
 class ClaudeError(Exception):
-    """Reserved: nothing in this module raises today."""
+    """A conversation cannot be renamed or removed as asked: a malformed id, a
+    title that cannot be written, a path that cannot be removed. The daemon
+    answers 400."""
+
+
+class SessionOpen(ClaudeError):
+    """The session has a live process. That process rewrites its transcript and
+    writes its own title line into it while it runs: nothing is appended to it
+    and nothing is removed from it. The daemon answers 409."""
+
+
+class NoConversation(ClaudeError):
+    """No transcript of this session on this machine, so nothing to rename. The
+    daemon answers 404."""
 
 
 def projects_dir() -> Path:
     return Path.home() / ".claude" / "projects"
+
+
+def claude_dir() -> Path:
+    """Claude Code's own folder (`~/.claude`), where `file-history` and
+    `session-env` hang from each conversation id. Derived from `projects_dir`,
+    so that a test which redirects the projects redirects all of it."""
+    return projects_dir().parent
 
 
 def _holds_a_message(transcript: Path) -> bool:
@@ -254,3 +276,100 @@ def writer_of(path: Path, mtime: float) -> tuple[str, str] | None:
                 if SESSION_ID.match(session) and (best is None or when > best[0]):
                     best = (when, session, str(entry.get("cwd") or ""))
     return (best[1], best[2]) if best else None
+
+
+# -- what a conversation leaves on disk, and the two changes that Cleanup session
+#    and Rename make to it ---------------------------------------------------------
+
+TITLE_MAX = 200
+
+
+def history_paths(session: str) -> list[Path]:
+    """Everything a conversation leaves on this machine, sorted: its transcript
+    (what `claude --resume` lists), the folder beside the transcript (subagents,
+    tool results), and its `file-history` and `session-env` folders under
+    `claude_dir()`. A symbolic link counts, even a dangling one. Nothing for a
+    malformed id."""
+    if not session or not SESSION_ID.match(session):
+        return []
+    root = claude_dir()
+    candidates = [
+        *projects_dir().glob(f"*/{session}.jsonl"),
+        *projects_dir().glob(f"*/{session}"),
+        root / "file-history" / session,
+        root / "session-env" / session,
+    ]
+    return sorted(p for p in candidates if p.exists() or p.is_symlink())
+
+
+def refuse_if_open(session: str, action: str) -> None:
+    """Raise SessionOpen if a live process of `session` holds its inbox: the test
+    `inbox.open_session_ids` behind the page's "open". `action` completes the
+    message the user reads, "close it before ..."."""
+    if session in inbox.open_session_ids():
+        raise SessionOpen(f"session {session[:8]} is open in a terminal: "
+                          f"close it before {action}")
+
+
+def remove_history(session: str) -> list[str]:
+    """Remove every path `history_paths` lists, and return them. A symbolic link
+    is unlinked, never followed: what it points to stays. Refused for an open
+    session (SessionOpen): its process would write the transcript back."""
+    refuse_if_open(session, "removing its conversation")
+    removed: list[str] = []
+    for path in history_paths(session):
+        try:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+        except OSError as exc:
+            raise ClaudeError(f"cannot remove {path}: {exc}") from exc
+        removed.append(str(path))
+    return removed
+
+
+def _ends_with_newline(path: Path) -> bool:
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            return True
+        handle.seek(-1, os.SEEK_END)
+        return handle.read(1) == b"\n"
+
+
+def rename(session: str, title: object) -> str:
+    """Give `session` the title `/rename` gives it: one line appended to its
+    transcript, in the form Claude Code writes (measured 2026-12-14 with Claude
+    Code 2.1.346: `"type":"custom-title"`, compact JSON, accents not escaped;
+    `title` reads exactly this line). Returns the title kept, stripped.
+
+    Refused for an open session (SessionOpen): the process of an open session
+    rewrites its transcript and writes its own title line into it while it runs,
+    so an append from here could interleave with its writes. A session with no
+    transcript here is NoConversation: there is nothing to rename."""
+    if not session or not SESSION_ID.match(session):
+        raise ClaudeError(f"{session!r} is not a session id")
+    if not isinstance(title, str):
+        raise ClaudeError("the title must be a string")
+    text = title.strip()
+    if not text:
+        raise ClaudeError("the title is empty")
+    if len(text) > TITLE_MAX:
+        raise ClaudeError(f"the title is longer than {TITLE_MAX} characters")
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        raise ClaudeError("the title holds a control character (a line break, a tab)")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ClaudeError("the title is not text: it holds a lone surrogate") from exc
+    refuse_if_open(session, "renaming it")
+    path = transcript_of(session)
+    if path is None:
+        raise NoConversation(f"no conversation {session} on this machine: nothing to rename")
+    line = json.dumps({"type": "custom-title", "customTitle": text, "sessionId": session},
+                      ensure_ascii=False, separators=(",", ":")) + "\n"
+    prefix = "" if _ends_with_newline(path) else "\n"
+    with path.open("ab") as handle:
+        handle.write((prefix + line).encode("utf-8"))
+    return text

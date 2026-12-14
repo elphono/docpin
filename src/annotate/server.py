@@ -43,6 +43,14 @@
     POST   /api/sessions/<session>/resume    a terminal tab resumes it, without a prompt, in
                                              the folder of its most recent listed document;
                                              refused if open, unresumable or unlisted
+    POST   /api/sessions/<session>/cleanup       "Cleanup session": the files of this closed
+                                             session's documents are deleted now, the
+                                             documents unlisted, its conversation removed
+                                             (cleanup.clean_session); 409 if open, 404 if
+                                             there is nothing to clean
+    POST   /api/sessions/<session>/rename {title} the title /rename gives a closed session: one
+                                             line appended to its transcript (claude.rename);
+                                             409 if open, 404 if it has no transcript
     POST   /api/cleanup  {session, ids}      "Cleanup files": unmanage these documents of the
                                              session ("" none; all of the group without ids);
                                              their files are deleted later if untouched
@@ -266,6 +274,12 @@ class Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except service.ServiceError as exc:
             self._error(HTTPStatus.CONFLICT, str(exc))
+        except claude.SessionOpen as exc:
+            self._error(HTTPStatus.CONFLICT, str(exc))
+        except (claude.NoConversation, cleanup.NothingToClean) as exc:
+            self._error(HTTPStatus.NOT_FOUND, str(exc))
+        except claude.ClaudeError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except (folders.FoldersError, scanner.ScanError, cleanup.CleanupError) as exc:
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except sync.SyncRefused as exc:
@@ -343,6 +357,13 @@ class Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 raise Refused(HTTPStatus.METHOD_NOT_ALLOWED, "POST only")
             return self._resume(parts[2])
+        if parts[:2] == ["api", "sessions"] and len(parts) == 4 \
+                and parts[3] in ("cleanup", "rename"):
+            if method != "POST":
+                raise Refused(HTTPStatus.METHOD_NOT_ALLOWED, "POST only")
+            if parts[3] == "cleanup":
+                return self._session_cleanup(parts[2])
+            return self._session_rename(parts[2])
         if parts == ["api", "sessions"]:
             if method != "GET":
                 raise Refused(HTTPStatus.METHOD_NOT_ALLOWED, "GET only")
@@ -433,6 +454,28 @@ class Handler(BaseHTTPRequestHandler):
         name = claude.title(session) or f"Session {session[:8]}"
         self._json(HTTPStatus.OK, {"session": session, "cwd": cwd, "program": program,
                                    "message": f"{name} resumed in a terminal tab, in {cwd}."})
+
+    def _session_cleanup(self, session: str) -> None:
+        """Cleanup session (cleanup.clean_session): the files of a closed
+        session's documents are deleted now, its conversation removed. An open
+        session is refused before anything is touched."""
+        result = cleanup.clean_session(session)
+        log.info("session %s cleaned up from the web page: %d file(s) deleted",
+                 session, len(result["deleted"]))
+        self._json(HTTPStatus.OK, {
+            "deleted": len(result["deleted"]), "missing": len(result["missing"]),
+            "history": len(result["history"]),
+            "message": cleanup.session_message(session, result)})
+
+    def _session_rename(self, session: str) -> None:
+        """Rename (claude.rename): the title /rename would give a closed session,
+        read from the body's `title`."""
+        body = self._body()
+        body = body if isinstance(body, dict) else {}
+        title = claude.rename(session, body.get("title"))
+        log.info("session %s renamed from the web page: %s", session, title)
+        self._json(HTTPStatus.OK, {"title": title,
+                                   "message": f"Session {session[:8]} renamed: {title}"})
 
     def _excluded(self, method: str, query: dict[str, list[str]]) -> None:
         if method == "POST":
@@ -562,6 +605,7 @@ class Handler(BaseHTTPRequestHandler):
             open_ids = inbox.open_session_ids()
             for group in groups:
                 group["open"] = group["session_id"] in open_ids
+                group["resumable"] = claude.resumable(group["session_id"])
             return self._json(HTTPStatus.OK, {"port": self.server.port, "docs": docs,
                                               "sessions": groups, "stale": self.server.stale,
                                               "version": __version__,

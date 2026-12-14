@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from annotate import cleanup, registry, scanner
+from annotate import claude, cleanup, registry, scanner
+from fakes import conversation, register_session
 
 T = 1_000_000_000.0                 # the moment of the cleanup, injected
 DUE = T + 30 * cleanup.DAY          # thirty days later
@@ -260,3 +261,116 @@ def ws_folder(tmp_path):
     folder = tmp_path / "workspace" / "repo" / "docs"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+# -- Cleanup session (2026-12-14): a closed session's files go at once ----------
+
+def _conversation_of(session: str) -> dict[str, Path]:
+    """Everything Claude Code keeps for `session` on this machine: its transcript,
+    the folder beside it (subagents, tool results), and its two folders under
+    ~/.claude."""
+    transcript_path = conversation(claude.projects_dir(), session)
+    sibling = transcript_path.with_suffix("")
+    (sibling / "subagents").mkdir(parents=True)
+    (sibling / "subagents" / "agent.jsonl").write_text("{}\n", encoding="utf-8")
+    root = claude.claude_dir()
+    (root / "file-history" / session).mkdir(parents=True)
+    (root / "file-history" / session / "snapshot.json").write_text("{}", encoding="utf-8")
+    (root / "session-env" / session).mkdir(parents=True)
+    (root / "session-env" / session / "env.sh").write_text("", encoding="utf-8")
+    return {"transcript": transcript_path, "sibling": sibling,
+            "file_history": root / "file-history" / session,
+            "session_env": root / "session-env" / session}
+
+
+def test_cleanup_session_deletes_its_files_and_conversation_and_nothing_of_another(make_doc):
+    gone = make_doc("<p>one</p>", name="one.html")
+    vanished = make_doc("<p>two</p>", name="two.html")
+    other = make_doc("<p>three</p>", name="three.html")
+    loose = make_doc("<p>four</p>", name="four.html")
+    registry.register(gone, session="s-gone")
+    registry.register(vanished, session="s-gone")
+    registry.register(other, session="s-other")
+    registry.register(loose)
+    vanished.unlink()
+    mine = _conversation_of("s-gone")
+    theirs = _conversation_of("s-other")
+
+    result = cleanup.clean_session("s-gone")
+
+    assert result["deleted"] == [str(gone)]
+    assert result["missing"] == [str(vanished)]
+    assert sorted(result["history"]) == sorted(str(p) for p in mine.values())
+    assert cleanup.session_message("s-gone", result) == (
+        "Session s-gone cleaned up: 1 file(s) deleted, 1 already missing; "
+        "its conversation is removed: claude --resume no longer lists it.")
+    # its documents are unlisted, its files and its conversation are gone
+    assert not gone.exists() and not vanished.exists()
+    assert not any(p.exists() or p.is_symlink() for p in mine.values())
+    assert not claude.resumable("s-gone")
+    # the other session and the document without one are untouched
+    assert other.exists() and all(p.exists() for p in theirs.values())
+    assert loose.exists() and claude.resumable("s-other")
+    assert sorted(d["path"] for d in registry.summary()) == sorted([str(other), str(loose)])
+
+
+def test_cleanup_session_refuses_an_open_session_and_touches_nothing(make_doc, tmp_path):
+    doc = make_doc("<p>a</p>", name="live.html")
+    registry.register(doc, session="s-live")
+    mine = _conversation_of("s-live")
+    (tmp_path / "live.sock").write_text("")
+    register_session("s-live", tmp_path / "live.sock")
+    with pytest.raises(claude.SessionOpen):
+        cleanup.clean_session("s-live")
+    assert doc.exists() and [d["path"] for d in registry.summary()] == [str(doc)]
+    assert all(p.exists() for p in mine.values())
+
+
+@pytest.mark.parametrize("session", ["../s-keep", "*", ""])
+def test_cleanup_session_refuses_a_malformed_id_and_touches_nothing(make_doc, session):
+    doc = make_doc("<p>a</p>", name="keep.html")
+    registry.register(doc, session="s-keep")
+    mine = _conversation_of("s-keep")
+    with pytest.raises(cleanup.CleanupError) as info:
+        cleanup.clean_session(session)
+    assert type(info.value) is cleanup.CleanupError
+    assert doc.exists() and all(p.exists() for p in mine.values())
+
+
+def test_cleanup_session_of_nothing_is_refused_and_touches_nothing(make_doc):
+    doc = make_doc("<p>a</p>", name="listed.html")
+    registry.register(doc, session="s-listed")
+    with pytest.raises(cleanup.NothingToClean):
+        cleanup.clean_session("s-unknown")
+    assert doc.exists() and [d["session_id"] for d in registry.summary()] == ["s-listed"]
+
+
+def test_the_next_cleanup_of_the_same_session_finds_nothing(make_doc):
+    doc = make_doc("<p>a</p>", name="twice.html")
+    registry.register(doc, session="s-twice")
+    _conversation_of("s-twice")
+    assert len(cleanup.clean_session("s-twice")["deleted"]) == 1
+    with pytest.raises(cleanup.NothingToClean):
+        cleanup.clean_session("s-twice")
+
+
+def test_a_symbolic_link_in_the_history_is_unlinked_and_its_target_kept(
+        make_doc, tmp_path, monkeypatch):
+    # The projects folder moves under tmp_path/claude: ~/.claude is then
+    # tmp_path/claude, and the link's target (tmp_path/outside) lies outside it.
+    monkeypatch.setattr(claude, "projects_dir", lambda: tmp_path / "claude" / "projects")
+    doc = make_doc("<p>a</p>", name="linked.html")
+    registry.register(doc, session="s-link")
+    conversation(claude.projects_dir(), "s-link")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("not Claude Code's", encoding="utf-8")
+    link = claude.claude_dir() / "file-history" / "s-link"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside, target_is_directory=True)
+
+    result = cleanup.clean_session("s-link")
+
+    assert str(link) in result["history"]
+    assert not link.is_symlink() and not link.exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "not Claude Code's"

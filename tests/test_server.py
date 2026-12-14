@@ -875,3 +875,92 @@ def test_a_page_message_no_session_can_take_is_an_error_with_its_reason(daemon, 
     status, body = daemon.request("POST", f"/api/docs/{doc_id}/message", {"text": "done"})
     assert status == 500 and "no terminal could be opened: no terminal here" in body["error"]
     assert registry.get(doc_id) == entry                 # nothing noted as delivered
+
+
+# -- Cleanup session and Rename (2026-12-14) ----------------------------------------
+
+def _rename(daemon, session, body):
+    return daemon.request("POST", f"/api/sessions/{session}/rename", body)
+
+
+def test_the_rename_route_sets_the_title_the_listing_shows(daemon, make_doc):
+    conversation(claude.projects_dir(), "s-rn", cwd="/work/repo", title="Generated title")
+    registry.register(make_doc("<p>a</p>"), session="s-rn")
+    status, body = _rename(daemon, "s-rn", {"title": "Révision du plan"})
+    assert status == 200, body
+    assert body == {"title": "Révision du plan",
+                    "message": "Session s-rn renamed: Révision du plan"}
+    groups = daemon.request("GET", "/api/docs")[1]["sessions"]
+    assert [g["title"] for g in groups] == ["Révision du plan"]
+
+
+def test_a_rename_the_daemon_refuses_says_why_and_changes_no_byte(daemon, make_doc, tmp_path):
+    path = conversation(claude.projects_dir(), "s-rf")
+    registry.register(make_doc("<p>a</p>"), session="s-rf")
+    before = path.read_bytes()
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    conn.request("POST", "/api/sessions/s-rf/rename", body=json.dumps({"title": "T"}),
+                 headers={"Host": f"localhost:{daemon.port}"})
+    assert conn.getresponse().status == 403          # no X-Annotate header
+    conn.close()
+    assert _rename(daemon, "s-rf", ["T"])[0] == 400  # a body that is not an object
+    assert _rename(daemon, "s-rf", {"nothing": 1})[0] == 400
+    assert _rename(daemon, "s-rf", {"title": "  "})[0] == 400
+    assert _rename(daemon, "s-rf", {"title": "x" * 201})[0] == 400
+    assert _rename(daemon, "s-rf", {"title": "two\nlines"})[0] == 400
+    assert _rename(daemon, "a%20b", {"title": "T"})[0] == 400
+    assert daemon.request("GET", "/api/sessions/s-rf/rename")[0] == 405
+    assert _rename(daemon, "s-nowhere", {"title": "T"})[0] == 404
+    (tmp_path / "rf.sock").write_text("")
+    register_session("s-rf", tmp_path / "rf.sock")
+    status, body = _rename(daemon, "s-rf", {"title": "Titre"})
+    assert status == 409 and "open" in body["error"], body
+    assert path.read_bytes() == before
+
+
+def test_the_cleanup_route_deletes_a_closed_session_and_answers_its_counts(daemon, make_doc):
+    doc = make_doc("<p>a</p>", name="gone.html")
+    registry.register(doc, session="s-cl")
+    path = conversation(claude.projects_dir(), "s-cl")
+    (claude.claude_dir() / "file-history" / "s-cl").mkdir(parents=True)
+    status, body = daemon.request("POST", "/api/sessions/s-cl/cleanup")
+    assert status == 200, body
+    assert body == {"deleted": 1, "missing": 0, "history": 2,
+                    "message": "Session s-cl cleaned up: 1 file(s) deleted; its conversation "
+                               "is removed: claude --resume no longer lists it."}
+    assert not doc.exists() and not path.exists()
+    assert daemon.request("GET", "/api/docs")[1]["sessions"] == []
+    status, body = daemon.request("POST", "/api/sessions/s-cl/cleanup")
+    assert status == 404 and "no document and no conversation" in body["error"], body
+
+
+def test_the_cleanup_route_refuses_an_open_session_and_touches_nothing(
+        daemon, make_doc, tmp_path):
+    doc = make_doc("<p>a</p>", name="kept.html")
+    registry.register(doc, session="s-kp")
+    path = conversation(claude.projects_dir(), "s-kp")
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    conn.request("POST", "/api/sessions/s-kp/cleanup",
+                 headers={"Host": f"localhost:{daemon.port}"})
+    assert conn.getresponse().status == 403          # no X-Annotate header
+    conn.close()
+    assert daemon.request("GET", "/api/sessions/s-kp/cleanup")[0] == 405
+    assert daemon.request("POST", "/api/sessions/a%20b/cleanup")[0] == 400
+    (tmp_path / "kp.sock").write_text("")
+    register_session("s-kp", tmp_path / "kp.sock")
+    status, body = daemon.request("POST", "/api/sessions/s-kp/cleanup")
+    assert status == 409 and "open" in body["error"], body
+    assert doc.exists() and path.exists()
+    assert [d["path"] for d in registry.summary()] == [str(doc)]
+
+
+def test_the_listing_says_whether_each_session_can_be_resumed(daemon, make_doc):
+    conversation(claude.projects_dir(), "s-yes")
+    registry.register(make_doc("<p>a</p>", name="yes.html"), session="s-yes")
+    transcript(claude.projects_dir(), "s-no",
+               lines=(compact({"type": "ai-title", "aiTitle": "T"}),))
+    registry.register(make_doc("<p>b</p>", name="no.html"), session="s-no")
+    registry.register(make_doc("<p>c</p>", name="loose.html"))
+    groups = daemon.request("GET", "/api/docs")[1]["sessions"]
+    assert {g["session_id"]: g["resumable"] for g in groups} == {
+        "s-yes": True, "s-no": False, "": False}
