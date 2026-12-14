@@ -697,7 +697,8 @@
     if (docs.length > 8) list.append(make('li', '', '… and ' + (docs.length - 8) + ' more'));
     $('cleanup-session-notes').textContent = pending
       ? plural(pending, 'document') + ' with notes not sent: they are lost.' : '';
-    sessionCleanupConfirm.textContent = 'Delete ' + plural(onDisk, 'file') + ' and the conversation';
+    sessionCleanupConfirm.textContent = 'Delete ' + plural(onDisk, 'file') +
+      (group.resumable ? ' and the conversation' : '');
     sessionCleanupConfirm.disabled = false;
     sessionCleanupHint.className = 'hint';
     sessionCleanupHint.textContent = 'Nothing is deleted until you confirm.';

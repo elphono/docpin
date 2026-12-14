@@ -204,10 +204,11 @@
   .group.folded > .group-head { border-bottom: 0; border-radius: calc(var(--radius) - 1px); }
   .group-advice { flex: 1 1 220px; }
   .chip:not(.mono) { white-space: nowrap; }
-  @media (max-width: 479px) {
-    /* The tools keep the top right corner; title and facts take the width under them. */
-    .group-tools { grid-row: 1; }
-    .group h3, .group-meta { grid-column: 2 / -1; }
+  /* Under 720 px the tools take a row of their own, under the facts: beside the icon,
+     the kicker, the title and the facts keep the width they are measured with. */
+  @media (max-width: 719px) {
+    .group-head { grid-template-columns: auto minmax(0, 1fr); }
+    .group-tools { grid-column: 1 / -1; grid-row: 4; justify-content: flex-start; margin-top: 6px; }
   }
 
   .doc { position: relative; padding: 12px 16px 12px 19px; border-top: 1px solid var(--line);

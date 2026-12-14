@@ -439,6 +439,54 @@ try {
   // -- Cleanup session and Rename (2026-12-14) ---------------------------------
   // A closed session has both; an open one says why in their place; a session
   // whose conversation is not on this machine has Cleanup session, no Rename.
+  // -- the controls of a group header never cover its text (2026-12-14) -----
+  // Measured on the page itself, at several widths. The text of the kicker and
+  // of the title is measured where it is drawn (its Range), not by its box: a
+  // kicker squeezed by the tools keeps its box and overflows its text. The
+  // facts are measured by their chips. No control of .group-tools may overlap one.
+  const headerClashes = () => page.evaluate(() => {
+    const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 &&
+      a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const drawn = (node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+    };
+    const clashes = [];
+    let pairs = 0;
+    for (const section of document.querySelectorAll('#groups .group')) {
+      const name = section.querySelector('h3').textContent;
+      const texts = [];
+      const kicker = section.querySelector('.group-kicker');
+      if (kicker) for (const r of drawn(kicker)) texts.push(['kicker', r]);
+      for (const r of drawn(section.querySelector('h3'))) texts.push(['title', r]);
+      const meta = section.querySelector('.group-meta');
+      if (meta) for (const chip of meta.children) texts.push(['facts', chip.getBoundingClientRect()]);
+      for (const tool of section.querySelectorAll('.group-tools > *')) {
+        const box = tool.getBoundingClientRect();
+        for (const [what, r] of texts) {
+          pairs += 1;
+          if (hit(box, r)) clashes.push(name + ': "' + tool.textContent.trim() + '" over the ' + what);
+        }
+      }
+    }
+    return { clashes, pairs };
+  });
+  const widths = [390, 480, 600, 719, 720, 900, 1100];
+  const clashes = [];
+  let measured = 0;
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 900 });
+    const found = await headerClashes();
+    measured += found.pairs;
+    for (const clash of found.clashes) clashes.push(width + ' px, ' + clash);
+  }
+  await page.setViewportSize({ width: 1100, height: 900 });
+  if (!measured) fail('no control and text measured: the check would see nothing');
+  if (clashes.length) fail('a control of a group header covers its text: ' + clashes.join(' | '));
+  step('no control of a group header covers its kicker, title or facts, at ' + widths.join(', ') +
+    ' px (' + measured + ' pairs measured)');
+
   const goneGroup = group('Gone session');
   const goneIds = await goneGroup.locator('.doc').evaluateAll((nodes) => nodes.map((n) => n.dataset.id));
   if (goneIds.length !== 2) fail('Gone session holds ' + goneIds.length + ' documents, not 2');
@@ -472,6 +520,11 @@ try {
   const noConvText = await noConv.locator('#cleanup-session-text').textContent();
   if (!/^\d+ files? deleted from the disk now \(no conversation of it on this machine\)\. This cannot be undone\.$/.test(noConvText)) {
     fail('a session with no conversation here, its Cleanup session text: ' + noConvText);
+  }
+  const noConvLabel = await noConv.locator('#cleanup-session-confirm').textContent();
+  const noConvFiles = noConvText.match(/^(\d+) files? deleted/)[1];
+  if (noConvLabel !== 'Delete ' + noConvFiles + (noConvFiles === '1' ? ' file' : ' files')) {
+    fail('a session with no conversation here, its confirmation says: ' + noConvLabel);
   }
   await noConv.close();
   step('a session with no conversation here: Cleanup session, no Rename, and its text: ' + noConvText);
