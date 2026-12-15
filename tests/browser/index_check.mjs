@@ -488,18 +488,71 @@ try {
   step('no control of a group header covers its kicker, title or facts, at ' + widths.join(', ') +
     ' px (' + measured + ' pairs measured)');
 
+  // -- a session header is no taller than before 0.13.0 (2026-12-15) ---------
+  // "the header must hold in the same vertical space as before": last used,
+  // Cleanup session and Rename, or the line of an open session, add no height.
+  // The reference is the same header without them, measured in place (a copy
+  // that drops what 0.13.0 added), at every width where the tools share the
+  // title's rows; a long title, that a squeezed column would wrap. Under 720 px
+  // the tools take a row of their own, and the line of an open session must
+  // still hold on one line inside its header.
+  const tall = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  tall.on('pageerror', (e) => errors.push(e.message));
+  const LONG_TITLE = 'Delegation command and attaching the documents';
+  await tall.route('**/api/docs', async (route) => {
+    const data = await (await route.fetch()).json();
+    for (const g of data.sessions) if (g.session_id === 's-live' || g.session_id === 's-other') g.title = LONG_TITLE;
+    await route.fulfill({ json: data });
+  });
+  await tall.goto(base + '/');
+  await tall.waitForSelector('#groups .group[data-session="s-other"] .cleanup-session');
+  const heights = (sessions) => tall.evaluate((ids) => ids.map((id) => {
+    const head = document.querySelector('#groups .group[data-session="' + id + '"] > .group-head');
+    const copy = head.cloneNode(true);
+    for (const added of copy.querySelectorAll('.session-tools, .session-open-hint, .cleanup-session, ' +
+      '.rename-session, .group-when')) added.remove();
+    for (const chip of copy.querySelectorAll('.chip')) if (chip.textContent.startsWith('last used')) chip.remove();
+    head.after(copy);
+    const reference = copy.getBoundingClientRect().height;
+    copy.remove();
+    const hint = head.querySelector('.session-open-hint');
+    const box = head.getBoundingClientRect();
+    const line = hint && hint.getBoundingClientRect();
+    return { id, height: head.getBoundingClientRect().height, reference,
+      hintLines: hint ? hint.getClientRects().length : 0,
+      hintHeight: line ? line.height : 0,
+      hintLineHeight: hint ? parseFloat(getComputedStyle(hint).lineHeight) : 0,
+      hintInside: !line || (line.left >= box.left && line.right <= box.right) };
+  }), sessions);
+  const taller = [];
+  for (const width of [1500, 1200, 955, 720, 390]) {
+    await tall.setViewportSize({ width, height: 900 });
+    for (const m of await heights(['s-live', 's-other'])) {
+      if (width >= 720 && m.height > m.reference + 0.5) {
+        taller.push(width + ' px, ' + m.id + ': ' + m.height + ' px, ' + m.reference + ' px without the 0.13.0 additions');
+      }
+      if (m.id === 's-live' && (m.hintLines !== 1 || m.hintHeight > m.hintLineHeight + 0.5 || !m.hintInside)) {
+        taller.push(width + ' px, the line of the open session: ' + JSON.stringify(m));
+      }
+    }
+  }
+  await tall.close();
+  if (taller.length) fail('a session header grew: ' + taller.join(' | '));
+  step('a session header keeps the height it had before 0.13.0 at 1500, 1200, 955 and 720 px, ' +
+    'and the line of an open session holds on one line down to 390 px');
+
   const goneGroup = group('Gone session');
   const goneIds = await goneGroup.locator('.doc').evaluateAll((nodes) => nodes.map((n) => n.dataset.id));
   if (goneIds.length !== 2) fail('Gone session holds ' + goneIds.length + ' documents, not 2');
   const openHint = await group('Live session').locator('.session-open-hint').allTextContents();
-  if (JSON.stringify(openHint) !== JSON.stringify(['Open in a terminal: close it to clean it up or rename it']) ||
+  if (JSON.stringify(openHint) !== JSON.stringify(['Close it to clean it up or rename it']) ||
       (await group('Live session').locator('.cleanup-session, .rename-session').count())) {
     fail('the open session offers Cleanup session or Rename: ' + JSON.stringify(openHint));
   }
   step('an open session has neither Cleanup session nor Rename: ' + openHint[0]);
-  const lastUsed = await group('Other session').locator('.group-meta .chip', { hasText: 'last used' }).allTextContents();
+  const lastUsed = await group('Other session').locator('.group-top .group-when').allTextContents();
   if (lastUsed.length !== 1 || !/^last used \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(lastUsed[0])) {
-    fail('last used chip: ' + JSON.stringify(lastUsed));
+    fail('last used, on the kicker line: ' + JSON.stringify(lastUsed));
   }
   step('a closed session shows when it was last used: ' + lastUsed[0]);
 
@@ -687,13 +740,26 @@ try {
     });
     const overs = (p, title) => p.evaluate((t) => (window.__over || []).filter(([g]) => g === t), title);
     // The mouse holds a drag: down on the source, moved onto the header of the target.
+    // The dragover of the last steps of a move reaches the page only with the next
+    // move (measured 2026-12-15: with a shorter header, the whole path over the
+    // target was lost and the drop zone never heard of the drag). A hand held over
+    // the target keeps sending them: the hold moves by a pixel until the target
+    // has seen one, at most 20 times.
     const holdOver = async (p, source, target) => {
       await source.hover();
       await p.mouse.down();
       await target.scrollIntoViewIfNeeded();
       const box = await target.boundingBox();
       if (!box) fail('a group to drop on is not on the page');
-      await p.mouse.move(box.x + box.width / 2, box.y + 40, { steps: 12 });
+      const x = box.x + box.width / 2;
+      const y = box.y + 40;
+      const seen = target.evaluate((node) => new Promise((resolve) =>
+        node.addEventListener('dragover', () => resolve(true), { once: true }))).catch(() => false);
+      await p.mouse.move(x, y, { steps: 12 });
+      const pause = () => new Promise((resolve) => setTimeout(() => resolve(false), 50));
+      for (let i = 1; i <= 20 && !(await Promise.race([seen, pause()])); i += 1) {
+        await p.mouse.move(x + (i % 2), y);
+      }
     };
     const filterTo = (p, text) => p.evaluate((t) => {
       const input = document.getElementById('filter');

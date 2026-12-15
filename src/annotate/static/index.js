@@ -456,6 +456,11 @@
     const kicker = make('div', 'group-kicker',
       !known ? 'No known session' : group.open ? 'Open session' : 'Session');
     if (group.open) kicker.title = 'The session is open: Send to session posts into it';
+    // The kicker line also says when the session was last used: on a line of
+    // its own, the date made the header taller than before 0.13.0.
+    const top = make('div', 'group-top');
+    top.append(kicker);
+    if (known && group.last_active) top.append(lastUsed(group.last_active));
     const meta = make('div', 'group-meta');
     if (known) {
       // The repository section above already names the folder; only a session
@@ -467,7 +472,9 @@
       if (folder) meta.append(chip('folder', folder, 'mono', 'The folder the session runs in: ' + cwd));
       meta.append(idChip(group));
       meta.append(chip('doc', plural(docs.length, 'document')));
-      if (group.last_active) meta.append(lastUsed(group.last_active));
+      // What acts on the conversation sits with its id: Cleanup session and
+      // Rename, or for an open session the line that says when they will be.
+      meta.append(sessionTools(group));
     } else {
       // The count stays in sight when the group is folded.
       meta.append(chip('doc', plural(docs.length, 'document')), make('span', 'group-advice',
@@ -475,10 +482,9 @@
     }
     const tools = make('div', 'group-tools');
     tools.append(cleanupButton(docs, group));
-    if (known) tools.append(...sessionTools(group));
     tools.append(foldable(section, head, 'session:' + group.session_id,
       known ? 'the session ' + group.title : 'the documents without a known session'));
-    head.append(badge, kicker, make('h3', '', group.title), meta, tools);
+    head.append(badge, top, make('h3', '', group.title), meta, tools);
     section.append(head);
     dropZone(section, group);
     for (const doc of docs) section.append(dragSource(docRow(doc), doc, group.session_id || ''));
@@ -734,7 +740,7 @@
   function lastUsed(epoch) {
     const when = new Date(epoch * 1000);
     const two = (n) => String(n).padStart(2, '0');
-    const node = make('span', 'chip', 'last used ' + when.getFullYear() + '-' +
+    const node = make('span', 'group-when', 'last used ' + when.getFullYear() + '-' +
       two(when.getMonth() + 1) + '-' + two(when.getDate()) + ' ' +
       two(when.getHours()) + ':' + two(when.getMinutes()));
     node.title = when.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'long' });
@@ -747,18 +753,21 @@
   }
 
   function sessionTools(group) {
+    const box = make('span', 'session-tools');
     if (group.open) {
-      return [make('span', 'hint session-open-hint',
-        'Open in a terminal: close it to clean it up or rename it')];
+      const line = make('span', 'session-open-hint', 'Close it to clean it up or rename it');
+      line.title = 'The session is open in a terminal: Cleanup session and Rename are offered once it is closed';
+      box.append(line);
+      return box;
     }
-    const nodes = [plain('Cleanup session', 'cleanup-session',
+    box.append(plain('Cleanup session', 'cleanup-session',
       'Delete the files of its documents now, and remove its conversation from this machine',
-      () => openSessionCleanup(group))];
+      () => openSessionCleanup(group)));
     if (group.resumable) {
-      nodes.push(plain('Rename', 'rename-session',
+      box.append(plain('Rename', 'rename-session',
         'Give the conversation the title /rename would give it', () => openRename(group)));
     }
-    return nodes;
+    return box;
   }
 
   const sessionCleanupDialog = $('cleanup-session');
